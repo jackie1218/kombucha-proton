@@ -1,8 +1,9 @@
 IMPORTLIB = ncrypt
 MODULE    = ncrypt.dll
-IMPORTS   = bcrypt
+IMPORTS   = bcrypt advapi32
 
 EXTRADLLFLAGS = -Wb,--prefer-native
 
 SOURCES = \
+	dpapi_ng.c \
 	main.c

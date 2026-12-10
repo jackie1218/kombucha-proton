@@ -596,6 +596,7 @@ SOURCES = \
 	natupnp.idl \
 	nb30.h \
 	ncrypt.h \
+	ncryptprotect.h \
 	ndrtypes.h \
 	netcfgx.idl \
 	netcon.idl \
