@@ -276,6 +276,7 @@ SOURCES = \
 	documenttarget.idl \
 	downloadmgr.idl \
 	dpaddr.h \
+	dpapi.h \
 	dpfilter.h \
 	dplay.h \
 	dplay8.h \
@@ -825,6 +826,7 @@ SOURCES = \
 	usp10.h \
 	uuids.h \
 	uxtheme.h \
+	vaultcli.h \
 	vdmdbg.h \
 	ver.h \
 	verrsrc.h \
