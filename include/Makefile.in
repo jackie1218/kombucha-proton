@@ -65,6 +65,7 @@ SOURCES = \
 	bthioctl.h \
 	bthledef.h \
 	bthsdpdef.h \
+	cbsapi.idl \
 	cderr.h \
 	cdosys.idl \
 	cfg.h \
@@ -255,6 +256,7 @@ SOURCES = \
 	dinput.h \
 	dinputd.h \
 	directmanipulation.idl \
+	dismapi.h \
 	dispatcherqueue.idl \
 	dispdib.h \
 	dispex.idl \
