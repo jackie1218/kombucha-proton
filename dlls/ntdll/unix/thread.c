@@ -1770,7 +1770,7 @@ NTSTATUS WINAPI NtSuspendThread( HANDLE handle, ULONG *ret_count )
     unsigned int ret, count = 0;
     HANDLE wait_handle = NULL;
 
-    if (count) *(volatile ULONG *)count |= 0;
+    if (ret_count) *(volatile ULONG *)ret_count |= 0;
 
     SERVER_START_REQ( suspend_thread )
     {
@@ -2052,6 +2052,7 @@ NTSTATUS get_thread_context( HANDLE handle, void *context, BOOL *self, USHORT ma
  */
 void ntdll_set_exception_jmp_buf( jmp_buf jmp )
 {
+    if (!NtCurrentTeb()) return;
     assert( !jmp || !ntdll_get_thread_data()->jmp_buf );
     ntdll_get_thread_data()->jmp_buf = jmp;
 }

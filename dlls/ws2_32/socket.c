@@ -779,7 +779,7 @@ void WINAPI WSASetLastError(INT iError) {
 
 static INT WS_DuplicateSocket(BOOL unicode, SOCKET s, DWORD dwProcessId, LPWSAPROTOCOL_INFOW lpProtocolInfo)
 {
-    HANDLE hProcess;
+    HANDLE hProcess, dup_handle = NULL;
     int size;
     WSAPROTOCOL_INFOW infow;
 
@@ -807,9 +807,10 @@ static INT WS_DuplicateSocket(BOOL unicode, SOCKET s, DWORD dwProcessId, LPWSAPR
      * and let the target duplicate it from us, but let's do it as simple as possible */
     memcpy(lpProtocolInfo, &infow, size);
     DuplicateHandle(GetCurrentProcess(), SOCKET2HANDLE(s),
-                    hProcess, (LPHANDLE)&lpProtocolInfo->dwServiceFlags3,
+                    hProcess, &dup_handle,
                     0, FALSE, DUPLICATE_SAME_ACCESS);
     CloseHandle(hProcess);
+    lpProtocolInfo->dwServiceFlags3 = HandleToULong(dup_handle);
     lpProtocolInfo->dwServiceFlags4 = 0xff00ff00; /* magic */
     return 0;
 }
@@ -3331,7 +3332,8 @@ int WINAPI select( int count, fd_set *read_ptr, fd_set *write_ptr,
 
     status = NtDeviceIoControlFile( (HANDLE)poll_socket, sync_event, NULL, NULL, &io,
                                     IOCTL_AFD_POLL, params, params_size, params, params_size );
-    if (status == STATUS_NOT_SUPPORTED) status = STATUS_INVALID_HANDLE;
+    if (status == STATUS_NOT_SUPPORTED || status == STATUS_INVALID_DEVICE_REQUEST)
+        status = STATUS_INVALID_HANDLE;
     if (status == STATUS_PENDING)
     {
         if (wait_event_alertable( sync_event ) == WAIT_FAILED)

@@ -4713,32 +4713,33 @@ TEB *virtual_alloc_first_teb(void)
     void *ptr;
     TEB *teb;
     unsigned int status;
-    SIZE_T data_size = page_size;
     SIZE_T block_size = signal_stack_mask + 1;
     SIZE_T total = 32 * block_size;
+    struct file_view *view;
+    sigset_t sigset;
 
     /* reserve space for shared user data */
-    status = NtAllocateVirtualMemory( NtCurrentProcess(), (void **)&user_shared_data, 0, &data_size,
-                                      MEM_RESERVE | MEM_COMMIT, PAGE_READONLY );
+    server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+    status = map_view( &view, (void *)user_shared_data, page_size, 0,
+                       VPROT_COMMITTED | VPROT_READ, 0, 0, 0 );
+    if (!status) view->protect |= VPROT_USER_SHARED_DATA;
+    server_leave_uninterrupted_section( &virtual_mutex, &sigset );
     if (status)
     {
         ERR( "wine: failed to map the shared user data: %08x\n", status );
         exit(1);
     }
-    {
-        struct file_view *view;
-        sigset_t sigset;
-        server_enter_uninterrupted_section( &virtual_mutex, &sigset );
-        if ((view = find_view( user_shared_data, page_size ))) view->protect |= VPROT_USER_SHARED_DATA;
-        server_leave_uninterrupted_section( &virtual_mutex, &sigset );
-    }
 
-    NtAllocateVirtualMemory( NtCurrentProcess(), &teb_block, is_win64 ? limit_2g - 1 : 0, &total,
-                             MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE );
+    server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+    status = map_view( &view, NULL, total, MEM_TOP_DOWN, VPROT_READ | VPROT_WRITE,
+                       0, is_win64 ? get_zero_bits_limit( limit_2g - 1 ) : 0, 0 );
+    assert( !status );
+    teb_block = view->base;
     teb_block_pos = 30;
     ptr = (char *)teb_block + 30 * block_size;
-    data_size = 2 * block_size;
-    NtAllocateVirtualMemory( NtCurrentProcess(), (void **)&ptr, 0, &data_size, MEM_COMMIT, PAGE_READWRITE );
+    set_protection( view, ptr, 2 * block_size, PAGE_READWRITE );
+    server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+
     peb = (PEB *)((char *)teb_block + 31 * block_size + (is_win64 ? 0 : page_size));
     teb = init_teb( ptr, FALSE );
     pthread_key_create( &teb_key, NULL );
@@ -4767,22 +4768,21 @@ NTSTATUS virtual_alloc_teb( TEB **ret_teb )
     }
     else
     {
+        struct file_view *view;
+
         if (!teb_block_pos)
         {
-            SIZE_T total = 32 * block_size;
-
-            if ((status = NtAllocateVirtualMemory( NtCurrentProcess(), &ptr, user_space_wow_limit,
-                                                   &total, MEM_RESERVE, PAGE_READWRITE )))
+            if ((status = map_view( &view, NULL, 32 * block_size, 0, VPROT_READ | VPROT_WRITE,
+                                    0, user_space_wow_limit & ~granularity_mask, 0 )))
             {
                 server_leave_uninterrupted_section( &virtual_mutex, &sigset );
                 return status;
             }
-            teb_block = ptr;
+            teb_block = view->base;
             teb_block_pos = 32;
         }
         ptr = ((char *)teb_block + --teb_block_pos * block_size);
-        NtAllocateVirtualMemory( NtCurrentProcess(), (void **)&ptr, 0, &block_size,
-                                 MEM_COMMIT, PAGE_READWRITE );
+        if ((view = find_view( ptr, block_size ))) set_protection( view, ptr, block_size, PAGE_READWRITE );
     }
     *ret_teb = teb = init_teb( ptr, is_wow64() );
 

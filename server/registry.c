@@ -2880,6 +2880,7 @@ DECL_HANDLER(load_registry)
                                           REG_OPTION_VOLATILE, current_time, NULL );
             if (!app_root) return;
             make_object_permanent( &app_root->obj );
+            grab_object( &app_root->obj );
             clear_error();
         }
         else grab_object( app_root );

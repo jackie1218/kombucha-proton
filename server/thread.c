@@ -441,6 +441,7 @@ static inline void init_thread_structure( struct thread *thread )
     thread->alerted         = 0;
     thread->dbg_hidden      = 0;
     thread->bypass_proc_suspend = 0;
+    thread->is_system       = 0;
     thread->desktop_users   = 0;
     thread->token           = NULL;
     thread->desc            = NULL;

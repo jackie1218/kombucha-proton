@@ -203,6 +203,21 @@ static PS_ATTRIBUTE_LIST *ps_attributes_32to64( PS_ATTRIBUTE_LIST **attr, const 
             ret->Attributes[i].Size     = sizeof(TEB *);
             ret->Attributes[i].ValuePtr = Wow64AllocateTemp( ret->Attributes[i].Size );
             break;
+        case PS_ATTRIBUTE_GROUP_AFFINITY:
+            if (attr32->Attributes[i].Size == sizeof(GROUP_AFFINITY32))
+            {
+                const GROUP_AFFINITY32 *aff32 = ULongToPtr( attr32->Attributes[i].Value );
+                GROUP_AFFINITY *aff = Wow64AllocateTemp( sizeof(*aff) );
+
+                aff->Mask        = aff32->Mask;
+                aff->Group       = aff32->Group;
+                aff->Reserved[0] = aff32->Reserved[0];
+                aff->Reserved[1] = aff32->Reserved[1];
+                aff->Reserved[2] = aff32->Reserved[2];
+                ret->Attributes[i].Size     = sizeof(*aff);
+                ret->Attributes[i].ValuePtr = aff;
+            }
+            break;
         }
     }
     *attr = ret;
