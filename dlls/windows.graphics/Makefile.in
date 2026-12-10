@@ -1,0 +1,6 @@
+MODULE  = windows.graphics.dll
+IMPORTS = combase user32 gdi32
+
+SOURCES = \
+	classes.idl \
+	main.c
