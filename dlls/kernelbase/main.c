@@ -81,72 +81,196 @@ INT WINAPI MulDiv( INT a, INT b, INT c )
     return ret;
 }
 
+static LONG app_policy_query_token( HANDLE token, BOOL *is_uwp, BOOL *is_packaged )
+{
+    TOKEN_STATISTICS tok_stats, cur_stats;
+    DWORD is_app = 0, retlen = 0;
+    NTSTATUS status;
+
+    *is_uwp = FALSE;
+    *is_packaged = FALSE;
+
+    status = NtQueryInformationToken( token, TokenStatistics, &tok_stats, sizeof(tok_stats), &retlen );
+    if (status < 0)
+        return HRESULT_FROM_NT( status );
+
+    if (NtQueryInformationToken( token, TokenIsAppContainer, &is_app, sizeof(is_app), &retlen ) == STATUS_SUCCESS && is_app)
+    {
+        *is_uwp = TRUE;
+        *is_packaged = TRUE;
+        return ERROR_SUCCESS;
+    }
+
+    if (token == GetCurrentProcessToken() ||
+        (NtQueryInformationToken( GetCurrentProcessToken(), TokenStatistics,
+                                  &cur_stats, sizeof(cur_stats), &retlen ) == STATUS_SUCCESS &&
+         tok_stats.TokenId.LowPart == cur_stats.TokenId.LowPart &&
+         tok_stats.TokenId.HighPart == cur_stats.TokenId.HighPart))
+    {
+        appmodel_get_process_policy_mode( is_packaged, is_uwp );
+    }
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
+ *          AppPolicyGetClrCompat (KERNELBASE.@)
+ */
+LONG WINAPI AppPolicyGetClrCompat( HANDLE token, AppPolicyClrCompat *policy )
+{
+    BOOL is_uwp, is_packaged;
+    LONG ret;
+
+    TRACE( "(%p, %p)\n", token, policy );
+
+    if (!token || !policy) return ERROR_INVALID_PARAMETER;
+    *policy = 0;
+
+    if ((ret = app_policy_query_token( token, &is_uwp, &is_packaged )))
+        return ret;
+
+    if (is_uwp) *policy = AppPolicyClrCompat_Universal;
+    else if (is_packaged) *policy = AppPolicyClrCompat_PackagedDesktop;
+    else *policy = AppPolicyClrCompat_ClassicDesktop;
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
+ *          AppPolicyGetCreateFileAccess (KERNELBASE.@)
+ */
+LONG WINAPI AppPolicyGetCreateFileAccess( HANDLE token, AppPolicyCreateFileAccess *policy )
+{
+    BOOL is_uwp, is_packaged;
+    LONG ret;
+
+    TRACE( "(%p, %p)\n", token, policy );
+
+    if (!token || !policy) return ERROR_INVALID_PARAMETER;
+    *policy = 0;
+
+    if ((ret = app_policy_query_token( token, &is_uwp, &is_packaged )))
+        return ret;
+
+    *policy = is_uwp ? AppPolicyCreateFileAccess_Limited : AppPolicyCreateFileAccess_Full;
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
+ *          AppPolicyGetLifecycleManagement (KERNELBASE.@)
+ */
+LONG WINAPI AppPolicyGetLifecycleManagement( HANDLE token, AppPolicyLifecycleManagement *policy )
+{
+    BOOL is_uwp, is_packaged;
+    LONG ret;
+
+    TRACE( "(%p, %p)\n", token, policy );
+
+    if (!token || !policy) return ERROR_INVALID_PARAMETER;
+    *policy = 0;
+
+    if ((ret = app_policy_query_token( token, &is_uwp, &is_packaged )))
+        return ret;
+
+    *policy = is_uwp ? AppPolicyLifecycleManagement_Managed : AppPolicyLifecycleManagement_Unmanaged;
+    return ERROR_SUCCESS;
+}
+
 /***********************************************************************
  *          AppPolicyGetMediaFoundationCodecLoading (KERNELBASE.@)
  */
-
-LONG WINAPI AppPolicyGetMediaFoundationCodecLoading(HANDLE token, AppPolicyMediaFoundationCodecLoading *policy)
+LONG WINAPI AppPolicyGetMediaFoundationCodecLoading( HANDLE token, AppPolicyMediaFoundationCodecLoading *policy )
 {
-    FIXME("%p, %p\n", token, policy);
+    BOOL is_uwp, is_packaged;
+    LONG ret;
 
-    if(policy)
-        *policy = AppPolicyMediaFoundationCodecLoading_All;
+    TRACE( "(%p, %p)\n", token, policy );
 
+    if (!token || !policy) return ERROR_INVALID_PARAMETER;
+    *policy = 0;
+
+    if ((ret = app_policy_query_token( token, &is_uwp, &is_packaged )))
+        return ret;
+
+    *policy = is_uwp ? AppPolicyMediaFoundationCodecLoading_InboxOnly : AppPolicyMediaFoundationCodecLoading_All;
     return ERROR_SUCCESS;
 }
 
 /***********************************************************************
  *          AppPolicyGetProcessTerminationMethod (KERNELBASE.@)
  */
-LONG WINAPI AppPolicyGetProcessTerminationMethod(HANDLE token, AppPolicyProcessTerminationMethod *policy)
+LONG WINAPI AppPolicyGetProcessTerminationMethod( HANDLE token, AppPolicyProcessTerminationMethod *policy )
 {
-    FIXME("%p, %p\n", token, policy);
+    BOOL is_uwp, is_packaged;
+    LONG ret;
 
-    if(policy)
-        *policy = AppPolicyProcessTerminationMethod_ExitProcess;
+    TRACE( "(%p, %p)\n", token, policy );
 
+    if (!token || !policy) return ERROR_INVALID_PARAMETER;
+    *policy = 0;
+
+    if ((ret = app_policy_query_token( token, &is_uwp, &is_packaged )))
+        return ret;
+
+    *policy = is_uwp ? AppPolicyProcessTerminationMethod_TerminateProcess : AppPolicyProcessTerminationMethod_ExitProcess;
     return ERROR_SUCCESS;
 }
 
 /***********************************************************************
  *          AppPolicyGetThreadInitializationType (KERNELBASE.@)
  */
-LONG WINAPI AppPolicyGetThreadInitializationType(HANDLE token, AppPolicyThreadInitializationType *policy)
+LONG WINAPI AppPolicyGetThreadInitializationType( HANDLE token, AppPolicyThreadInitializationType *policy )
 {
-    FIXME("%p, %p\n", token, policy);
+    BOOL is_uwp, is_packaged;
+    LONG ret;
 
-    if(policy)
-        *policy = AppPolicyThreadInitializationType_None;
+    TRACE( "(%p, %p)\n", token, policy );
 
+    if (!token || !policy) return ERROR_INVALID_PARAMETER;
+    *policy = 0;
+
+    if ((ret = app_policy_query_token( token, &is_uwp, &is_packaged )))
+        return ret;
+
+    *policy = is_uwp ? AppPolicyThreadInitializationType_InitializeWinRT : AppPolicyThreadInitializationType_None;
     return ERROR_SUCCESS;
 }
 
 /***********************************************************************
  *          AppPolicyGetShowDeveloperDiagnostic (KERNELBASE.@)
  */
-LONG WINAPI AppPolicyGetShowDeveloperDiagnostic(HANDLE token, AppPolicyShowDeveloperDiagnostic *policy)
+LONG WINAPI AppPolicyGetShowDeveloperDiagnostic( HANDLE token, AppPolicyShowDeveloperDiagnostic *policy )
 {
-    FIXME("%p, %p\n", token, policy);
+    BOOL is_uwp, is_packaged;
+    LONG ret;
 
-    if(policy)
-        *policy = AppPolicyShowDeveloperDiagnostic_ShowUI;
+    TRACE( "(%p, %p)\n", token, policy );
 
+    if (!token || !policy) return ERROR_INVALID_PARAMETER;
+    *policy = 0;
+
+    if ((ret = app_policy_query_token( token, &is_uwp, &is_packaged )))
+        return ret;
+
+    *policy = AppPolicyShowDeveloperDiagnostic_ShowUI;
     return ERROR_SUCCESS;
 }
 
 /***********************************************************************
  *          AppPolicyGetWindowingModel (KERNELBASE.@)
  */
-LONG WINAPI AppPolicyGetWindowingModel(HANDLE token, AppPolicyWindowingModel *policy)
+LONG WINAPI AppPolicyGetWindowingModel( HANDLE token, AppPolicyWindowingModel *policy )
 {
-    static int once;
+    BOOL is_uwp, is_packaged;
+    LONG ret;
 
-    if(!once++)
-        FIXME("%p, %p\n", token, policy);
+    TRACE( "(%p, %p)\n", token, policy );
 
-    if(policy)
-        *policy = AppPolicyWindowingModel_ClassicDesktop;
+    if (!token || !policy) return ERROR_INVALID_PARAMETER;
+    *policy = 0;
 
+    if ((ret = app_policy_query_token( token, &is_uwp, &is_packaged )))
+        return ret;
+
+    *policy = is_uwp ? AppPolicyWindowingModel_Universal : AppPolicyWindowingModel_ClassicDesktop;
     return ERROR_SUCCESS;
 }
 

@@ -100,6 +100,8 @@ BOOL WINAPI HeapDestroy( HANDLE heap /* [in] Handle of heap */ )
  * Global/local heap functions, keep in sync with kernelbase/memory.c
  ***********************************************************************/
 
+#define HEAP_ADD_USER_INFO   0x00000100
+
 #define MEM_FLAG_USED        1
 #define MEM_FLAG_MOVEABLE    2
 #define MEM_FLAG_DISCARDABLE 4
@@ -159,6 +161,12 @@ static inline void *unsafe_ptr_from_HLOCAL( HLOCAL handle )
  */
 void *WINAPI GlobalLock( HGLOBAL handle )
 {
+    if (unsafe_ptr_from_HLOCAL( handle ))
+    {
+        void *ret = LocalLock( handle );
+        if (!ret) SetLastError( ERROR_INVALID_HANDLE );
+        return ret;
+    }
     return LocalLock( handle );
 }
 
@@ -181,8 +189,36 @@ void *WINAPI GlobalLock( HGLOBAL handle )
  */
 BOOL WINAPI GlobalUnlock( HGLOBAL handle )
 {
+    HANDLE heap = GetProcessHeap();
+    struct mem_entry *mem;
+    BOOL ret = TRUE;
+
     if (unsafe_ptr_from_HLOCAL( handle )) return TRUE;
-    return LocalUnlock( handle );
+
+    RtlLockHeap( heap );
+    if ((mem = unsafe_mem_from_HLOCAL( handle )))
+    {
+        if (mem->lock)
+        {
+            ret = (--mem->lock != 0);
+            if (!ret) SetLastError( NO_ERROR );
+        }
+        else
+        {
+            WARN_(globalmem)( "handle %p not locked\n", handle );
+            SetLastError( ERROR_NOT_LOCKED );
+            ret = FALSE;
+        }
+    }
+    else
+    {
+        WARN_(globalmem)( "invalid handle %p\n", handle );
+        SetLastError( ERROR_INVALID_HANDLE );
+        ret = TRUE;
+    }
+    RtlUnlockHeap( heap );
+
+    return ret;
 }
 
 
@@ -191,7 +227,17 @@ BOOL WINAPI GlobalUnlock( HGLOBAL handle )
  */
 HGLOBAL WINAPI GlobalHandle( const void *ptr )
 {
-    return LocalHandle( ptr );
+    HGLOBAL ret;
+
+    if (!ptr)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return 0;
+    }
+    ret = LocalHandle( ptr );
+    if (!ret && GetLastError() == ERROR_NOACCESS)
+        SetLastError( ERROR_INVALID_HANDLE );
+    return ret;
 }
 
 /***********************************************************************
@@ -205,12 +251,20 @@ HGLOBAL WINAPI GlobalHandle( const void *ptr )
  */
 HGLOBAL WINAPI GlobalReAlloc( HGLOBAL handle, SIZE_T size, UINT flags )
 {
+    HANDLE heap = GetProcessHeap();
     struct mem_entry *mem;
     void *ptr;
 
-    if (!(flags & GMEM_MODIFY) && (mem = unsafe_mem_from_HLOCAL( handle )) &&
-        mem->lock && (!size || (flags & GMEM_DISCARDABLE)))
-        return 0;
+    if (!(flags & GMEM_MODIFY))
+    {
+        BOOL locked_discard = FALSE;
+        RtlLockHeap( heap );
+        if ((mem = unsafe_mem_from_HLOCAL( handle )) &&
+            mem->lock && (!size || (flags & GMEM_DISCARDABLE)))
+            locked_discard = TRUE;
+        RtlUnlockHeap( heap );
+        if (locked_discard) return 0;
+    }
 
     if (!(handle = LocalReAlloc( handle, size, flags ))) return 0;
 
@@ -218,11 +272,45 @@ HGLOBAL WINAPI GlobalReAlloc( HGLOBAL handle, SIZE_T size, UINT flags )
     if ((flags & (GMEM_MOVEABLE | GMEM_MODIFY)) == (GMEM_MOVEABLE | GMEM_MODIFY) &&
         (ptr = unsafe_ptr_from_HLOCAL( handle )))
     {
-        if (!(handle = LocalAlloc( flags, 0 ))) return 0;
-        RtlSetUserValueHeap( GetProcessHeap(), 0, ptr, handle );
-        mem = unsafe_mem_from_HLOCAL( handle );
-        mem->flags &= ~MEM_FLAG_DISCARDED;
-        mem->ptr = ptr;
+        SIZE_T old_size = HeapSize( heap, 0, ptr );
+        HGLOBAL new_handle;
+        void *new_ptr;
+
+        if (old_size == ~(SIZE_T)0) return 0;
+        if (!(new_handle = GlobalAlloc( flags, old_size ))) return 0;
+        if (old_size)
+        {
+            if (!(new_ptr = LocalLock( new_handle )))
+            {
+                LocalFree( new_handle );
+                return 0;
+            }
+            memcpy( new_ptr, ptr, old_size );
+            LocalUnlock( new_handle );
+        }
+        else
+        {
+            DWORD heap_flags = HEAP_NO_SERIALIZE | 0x200 | HEAP_ADD_USER_INFO;
+            BOOL ok = FALSE;
+            RtlLockHeap( heap );
+            if ((mem = unsafe_mem_from_HLOCAL( new_handle )) &&
+                (new_ptr = HeapAlloc( heap, heap_flags, 0 )))
+            {
+                RtlSetUserValueHeap( heap, heap_flags, new_ptr, new_handle );
+                mem->flags &= ~MEM_FLAG_DISCARDED;
+                mem->ptr = new_ptr;
+                ok = TRUE;
+            }
+            RtlUnlockHeap( heap );
+            if (!ok)
+            {
+                LocalFree( new_handle );
+                SetLastError( ERROR_NOT_ENOUGH_MEMORY );
+                return 0;
+            }
+        }
+        HeapFree( heap, 0, ptr );
+        return new_handle;
     }
 
     return handle;
@@ -292,11 +380,30 @@ UINT WINAPI GlobalFlags( HGLOBAL handle )
     HANDLE heap = GetProcessHeap();
     struct mem_entry *mem;
     UINT flags;
-
-    if (unsafe_ptr_from_HLOCAL( handle )) return 0;
+    void *ptr;
 
     RtlLockHeap( heap );
-    if ((mem = unsafe_mem_from_HLOCAL( handle )))
+    if ((ptr = unsafe_ptr_from_HLOCAL( handle )))
+    {
+        __TRY
+        {
+            (void)*(volatile const char *)ptr;
+            if (HeapValidate( heap, HEAP_NO_SERIALIZE, ptr ))
+                flags = 0;
+            else
+            {
+                SetLastError( ERROR_INVALID_HANDLE );
+                flags = GMEM_INVALID_HANDLE;
+            }
+        }
+        __EXCEPT_PAGE_FAULT
+        {
+            SetLastError( ERROR_INVALID_HANDLE );
+            flags = GMEM_INVALID_HANDLE;
+        }
+        __ENDTRY
+    }
+    else if ((mem = unsafe_mem_from_HLOCAL( handle )))
     {
         flags = mem->lock;
         if (mem->flags & MEM_FLAG_DISCARDABLE) flags |= GMEM_DISCARDABLE;
@@ -348,8 +455,36 @@ SIZE_T WINAPI LocalCompact( UINT minfree )
  */
 UINT WINAPI LocalFlags( HLOCAL handle )
 {
-    UINT flags = GlobalFlags( handle );
-    if (flags & GMEM_DISCARDABLE) flags |= LMEM_DISCARDABLE;
+    HANDLE heap = GetProcessHeap();
+    UINT flags;
+    void *ptr;
+
+    if ((ptr = unsafe_ptr_from_HLOCAL( handle )))
+    {
+        RtlLockHeap( heap );
+        __TRY
+        {
+            (void)*(volatile const char *)ptr;
+            if (HeapValidate( heap, HEAP_NO_SERIALIZE, ptr ))
+                flags = 0;
+            else
+            {
+                SetLastError( ERROR_INVALID_HANDLE );
+                flags = LMEM_INVALID_HANDLE;
+            }
+        }
+        __EXCEPT_PAGE_FAULT
+        {
+            SetLastError( ERROR_NOACCESS );
+            flags = LMEM_INVALID_HANDLE;
+        }
+        __ENDTRY
+        RtlUnlockHeap( heap );
+        return flags;
+    }
+
+    flags = GlobalFlags( handle );
+    if (flags != LMEM_INVALID_HANDLE && (flags & GMEM_DISCARDABLE)) flags |= LMEM_DISCARDABLE;
     return flags;
 }
 
@@ -372,12 +507,22 @@ HLOCAL WINAPI LocalHandle( const void *ptr )
     }
 
     RtlLockHeap( heap );
-    if (!HeapValidate( heap, HEAP_NO_SERIALIZE, ptr ) ||
-        !RtlGetUserInfoHeap( heap, HEAP_NO_SERIALIZE, (void *)ptr, &handle, &flags ))
+    __TRY
     {
-        SetLastError( ERROR_INVALID_HANDLE );
+        (void)*(volatile const char *)ptr;
+        if (!HeapValidate( heap, HEAP_NO_SERIALIZE, ptr ) ||
+            !RtlGetUserInfoHeap( heap, HEAP_NO_SERIALIZE, (void *)ptr, &handle, &flags ))
+        {
+            SetLastError( ERROR_INVALID_HANDLE );
+            handle = 0;
+        }
+    }
+    __EXCEPT_PAGE_FAULT
+    {
+        SetLastError( ERROR_NOACCESS );
         handle = 0;
     }
+    __ENDTRY
     RtlUnlockHeap( heap );
 
     return handle;
@@ -472,8 +617,7 @@ VOID WINAPI GlobalMemoryStatus( LPMEMORYSTATUS lpBuffer )
     {
         lpBuffer->dwTotalPhys = min( memstatus.ullTotalPhys, MAXDWORD );
         lpBuffer->dwAvailPhys = min( memstatus.ullAvailPhys, MAXDWORD );
-        /* Limit value for apps that do not expect so much memory. Remove last 512 kb to make Sacrifice demo happy. */
-        lpBuffer->dwTotalPageFile = min( memstatus.ullTotalPageFile, 0xfff7ffff );
+        lpBuffer->dwTotalPageFile = min( memstatus.ullTotalPageFile, MAXDWORD );
         lpBuffer->dwAvailPageFile = min( memstatus.ullAvailPageFile, MAXDWORD );
         lpBuffer->dwTotalVirtual = min( memstatus.ullTotalVirtual, MAXDWORD );
         lpBuffer->dwAvailVirtual = min( memstatus.ullAvailVirtual, MAXDWORD );

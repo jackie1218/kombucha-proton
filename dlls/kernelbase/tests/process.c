@@ -547,7 +547,6 @@ static void test_OpenFileMappingFromApp(void)
     ok(!!mapping, "Failed to open a mapping.\n");
     status = pNtQueryObject(mapping, ObjectBasicInformation, &info, sizeof(info), &length);
     ok(!status, "Failed to get object information.\n");
-    todo_wine
     ok(info.GrantedAccess == SECTION_MAP_EXECUTE, "Unexpected access mask %#lx.\n", info.GrantedAccess);
     CloseHandle(mapping);
 
@@ -623,7 +622,6 @@ static void test_QueryProcessCycleTime(void)
     ret = QueryProcessCycleTime( GetCurrentProcess(), &cycles2 );
     ok( ret, "QueryProcessCycleTime failed, error %lu.\n", GetLastError() );
 
-    todo_wine
     ok( cycles2 > cycles1, "CPU cycles used by process should be increasing.\n" );
 }
 

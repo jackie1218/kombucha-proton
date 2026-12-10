@@ -142,6 +142,8 @@ static NTSTATUS  (WINAPI *pRtlResetNtUserPfn)(void);
 static PRTL_SPLAY_LINKS (WINAPI *pRtlSubtreePredecessor)(PRTL_SPLAY_LINKS);
 static PRTL_SPLAY_LINKS (WINAPI *pRtlSubtreeSuccessor)(PRTL_SPLAY_LINKS);
 static PRTL_SPLAY_LINKS (WINAPI *pRtlSplay)(PRTL_SPLAY_LINKS);
+static NTSTATUS  (WINAPI *pRtlQueryPackageIdentity)(HANDLE, WCHAR *, SIZE_T *, WCHAR *, SIZE_T *, BOOLEAN *);
+static NTSTATUS  (WINAPI *pRtlQueryPackageIdentityEx)(HANDLE, WCHAR *, SIZE_T *, WCHAR *, SIZE_T *, GUID *, ULONG64 *);
 
 static HMODULE hkernel32 = 0;
 static BOOL      (WINAPI *pIsWow64Process)(HANDLE, PBOOL);
@@ -210,6 +212,8 @@ static void InitFunctionPtrs(void)
         pRtlSubtreePredecessor = (void *)GetProcAddress(hntdll, "RtlSubtreePredecessor");
         pRtlSubtreeSuccessor = (void *)GetProcAddress(hntdll, "RtlSubtreeSuccessor");
         pRtlSplay = (void *)GetProcAddress(hntdll, "RtlSplay");
+        pRtlQueryPackageIdentity = (void *)GetProcAddress(hntdll, "RtlQueryPackageIdentity");
+        pRtlQueryPackageIdentityEx = (void *)GetProcAddress(hntdll, "RtlQueryPackageIdentityEx");
     }
     hkernel32 = LoadLibraryA("kernel32.dll");
     ok(hkernel32 != 0, "LoadLibrary failed\n");
@@ -2438,7 +2442,6 @@ static void test_RtlCompressBuffer(void)
                                buf1, sizeof(buf1), 4096, &final_size, workspace);
     ok(status == STATUS_SUCCESS, "got wrong status 0x%08lx\n", status);
     ok((*(WORD *)buf1 & 0x7000) == 0x3000, "no chunk signature found %04x\n", *(WORD *)buf1);
-    todo_wine
     ok(final_size < sizeof(test_buffer), "got wrong final_size %lu\n", final_size);
 
     /* test decompression */
@@ -2848,7 +2851,6 @@ static void test_RtlDecompressBuffer(void)
         status = RtlDecompressFragment(COMPRESSION_FORMAT_LZNT1, buf, sizeof(buf), test_lznt[i].compressed,
                                        test_lznt[i].compressed_size, 0, &final_size, workspace);
         if (test_lznt[i].broken_flags & DECOMPRESS_BROKEN_FRAGMENT)
-            todo_wine
             ok(status == STATUS_BAD_COMPRESSION_BUFFER, "%d: got wrong status 0x%08lx\n", i, status);
         else
             ok(status == test_lznt[i].status, "%d: got wrong status 0x%08lx\n", i, status);
@@ -2868,7 +2870,6 @@ static void test_RtlDecompressBuffer(void)
         status = RtlDecompressFragment(COMPRESSION_FORMAT_LZNT1, buf, sizeof(buf), test_lznt[i].compressed,
                                        test_lznt[i].compressed_size, 1, &final_size, workspace);
         if (test_lznt[i].broken_flags & DECOMPRESS_BROKEN_FRAGMENT)
-            todo_wine
             ok(status == STATUS_BAD_COMPRESSION_BUFFER, "%d: got wrong status 0x%08lx\n", i, status);
         else
             ok(status == test_lznt[i].status, "%d: got wrong status 0x%08lx\n", i, status);
@@ -2876,7 +2877,6 @@ static void test_RtlDecompressBuffer(void)
         {
             if (test_lznt[i].uncompressed_size == 0)
             {
-                todo_wine
                 ok(final_size == 4095, "%d: got wrong final_size %lu\n", i, final_size);
                 /* Buffer doesn't contain any useful value on Windows */
                 ok(buf[4095] == 0x11, "%d: buf[4095] was modified\n", i);
@@ -2898,15 +2898,12 @@ static void test_RtlDecompressBuffer(void)
         status = RtlDecompressFragment(COMPRESSION_FORMAT_LZNT1, buf, sizeof(buf), test_lznt[i].compressed,
                                        test_lznt[i].compressed_size, 4095, &final_size, workspace);
         if (test_lznt[i].broken_flags & DECOMPRESS_BROKEN_FRAGMENT)
-            todo_wine
             ok(status == STATUS_BAD_COMPRESSION_BUFFER, "%d: got wrong status 0x%08lx\n", i, status);
         else
             ok(status == test_lznt[i].status, "%d: got wrong status 0x%08lx\n", i, status);
         if (!status)
         {
-            todo_wine
             ok(final_size == 1, "%d: got wrong final_size %lu\n", i, final_size);
-            todo_wine
             ok(buf[0] == 0, "%d: padding is not zero\n", i);
             ok(buf[1] == 0x11, "%d: buf[1] was modified\n", i);
         }
@@ -3072,7 +3069,6 @@ static void test_RtlLeaveCriticalSection(void)
 
     status = RtlEnterCriticalSection(&cs);
     ok(!status, "RtlEnterCriticalSection failed: %lx\n", status);
-    todo_wine
     ok(cs.LockCount == -2, "expected LockCount == -2, got %ld\n", cs.LockCount);
     ok(cs.RecursionCount == 1, "expected RecursionCount == 1, got %ld\n", cs.RecursionCount);
     ok(cs.OwningThread == ULongToHandle(GetCurrentThreadId()), "unexpected OwningThread\n");
@@ -3103,7 +3099,6 @@ static void test_RtlLeaveCriticalSection(void)
     /* entering section fixes RecursionCount */
     status = RtlEnterCriticalSection(&cs);
     ok(!status, "RtlEnterCriticalSection failed: %lx\n", status);
-    todo_wine
     ok(cs.LockCount == -2, "expected LockCount == -2, got %ld\n", cs.LockCount);
     ok(cs.RecursionCount == 1, "expected RecursionCount == 1, got %ld\n", cs.RecursionCount);
     ok(cs.OwningThread == ULongToHandle(GetCurrentThreadId()), "unexpected OwningThread\n");
@@ -3691,7 +3686,6 @@ static void test_RtlCreateHeap(void)
     params.InitialReserve = 0x10000;
 
     heap = RtlCreateHeap(0, NULL, 0, 0, NULL, &params);
-    todo_wine
     ok(!heap, "Unexpected heap.\n");
     if (heap)
         RtlDestroyHeap(heap);
@@ -3707,15 +3701,12 @@ static void test_RtlCreateHeap(void)
        new allocation via user callback. */
     ptr = RtlAllocateHeap(heap, 0, 0x4000);
     ok(!!ptr, "Failed to allocate a block.\n");
-    todo_wine
     ok(commit_context.base == base, "Unexpected base %p.\n", commit_context.base);
-    todo_wine
     ok(!!commit_context.size, "Unexpected allocation size.\n");
     RtlFreeHeap(heap, 0, ptr);
     RtlDestroyHeap(heap);
 
     ret = VirtualFree(reserve, 0, MEM_RELEASE);
-    todo_wine
     ok(ret, "Unexpected return value.\n");
 }
 
@@ -5539,6 +5530,77 @@ static void test_pointer_encoding(void)
     ok( v == expected, "got %p, expected %p.\n", v, expected );
 }
 
+static void test_RtlQueryPackageIdentity(void)
+{
+    WCHAR fullname[256], appid[128];
+    SIZE_T fn_size, app_size;
+    BOOLEAN packaged = TRUE;
+    GUID dyn_id;
+    ULONG64 flags = 0xdeadbeef;
+    HANDLE real_token = NULL;
+    NTSTATUS status;
+
+    ok(pRtlQueryPackageIdentity != NULL, "RtlQueryPackageIdentity not exported\n");
+    ok(pRtlQueryPackageIdentityEx != NULL, "RtlQueryPackageIdentityEx not exported\n");
+    if (!pRtlQueryPackageIdentity || !pRtlQueryPackageIdentityEx) return;
+
+    /* Invalid parameter combinations (mismatched buffer/size) */
+    status = pRtlQueryPackageIdentity(GetCurrentProcessToken(), fullname, NULL, NULL, NULL, NULL);
+    ok(status == STATUS_INVALID_PARAMETER, "got %#lx\n", status);
+    fn_size = sizeof(fullname);
+    status = pRtlQueryPackageIdentity(GetCurrentProcessToken(), NULL, &fn_size, NULL, NULL, NULL);
+    ok(status == STATUS_INVALID_PARAMETER, "got %#lx\n", status);
+    status = pRtlQueryPackageIdentity(GetCurrentProcessToken(), NULL, NULL, appid, NULL, NULL);
+    ok(status == STATUS_INVALID_PARAMETER, "got %#lx\n", status);
+    app_size = sizeof(appid);
+    status = pRtlQueryPackageIdentity(GetCurrentProcessToken(), NULL, NULL, NULL, &app_size, NULL);
+    ok(status == STATUS_INVALID_PARAMETER, "got %#lx\n", status);
+
+    /* Invalid token handles (must take precedence over mismatched buffer/size params) */
+    fn_size = sizeof(fullname);
+    app_size = sizeof(appid);
+    status = pRtlQueryPackageIdentity(NULL, fullname, &fn_size, appid, &app_size, &packaged);
+    ok(status == STATUS_INVALID_HANDLE, "NULL token: got %#lx\n", status);
+    status = pRtlQueryPackageIdentity(NULL, fullname, NULL, NULL, NULL, NULL);
+    ok(status == STATUS_INVALID_HANDLE, "NULL token + mismatched params: got %#lx\n", status);
+    status = pRtlQueryPackageIdentityEx(NULL, NULL, &fn_size, NULL, NULL, NULL, NULL);
+    ok(status == STATUS_INVALID_HANDLE, "NULL token Ex + mismatched params: got %#lx\n", status);
+    status = pRtlQueryPackageIdentity((HANDLE)(ULONG_PTR)0xdeadbeef, fullname, &fn_size, appid, &app_size, &packaged);
+    ok(status == STATUS_INVALID_HANDLE, "invalid token: got %#lx\n", status);
+    status = pRtlQueryPackageIdentity((HANDLE)(ULONG_PTR)0xdeadbeef, fullname, NULL, NULL, NULL, NULL);
+    ok(status == STATUS_INVALID_HANDLE, "invalid token + mismatched params: got %#lx\n", status);
+    status = pRtlQueryPackageIdentity(GetCurrentProcess(), fullname, &fn_size, appid, &app_size, &packaged);
+    ok(status == STATUS_OBJECT_TYPE_MISMATCH, "process handle: got %#lx\n", status);
+    status = pRtlQueryPackageIdentity(GetCurrentProcess(), fullname, NULL, NULL, NULL, NULL);
+    ok(status == STATUS_OBJECT_TYPE_MISMATCH, "process handle + mismatched params: got %#lx\n", status);
+
+    /* Unpackaged process queries -> STATUS_NOT_FOUND */
+    fn_size = sizeof(fullname);
+    app_size = sizeof(appid);
+    status = pRtlQueryPackageIdentity(GetCurrentProcessToken(), fullname, &fn_size, appid, &app_size, &packaged);
+    ok(status == STATUS_NOT_FOUND, "unpackaged RtlQueryPackageIdentity: got %#lx\n", status);
+
+    fn_size = 0;
+    app_size = 0;
+    status = pRtlQueryPackageIdentity(GetCurrentProcessToken(), NULL, &fn_size, NULL, &app_size, &packaged);
+    ok(status == STATUS_NOT_FOUND, "unpackaged size probe: got %#lx\n", status);
+
+    fn_size = sizeof(fullname);
+    app_size = sizeof(appid);
+    status = pRtlQueryPackageIdentityEx(GetCurrentProcessToken(), fullname, &fn_size, appid, &app_size, &dyn_id, &flags);
+    ok(status == STATUS_NOT_FOUND, "unpackaged RtlQueryPackageIdentityEx: got %#lx\n", status);
+
+    status = pRtlQueryPackageIdentityEx(GetCurrentThreadEffectiveToken(), NULL, NULL, NULL, NULL, &dyn_id, &flags);
+    ok(status == STATUS_NOT_FOUND, "unpackaged thread effective token: got %#lx\n", status);
+
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &real_token))
+    {
+        status = pRtlQueryPackageIdentityEx(real_token, fullname, &fn_size, appid, &app_size, &dyn_id, &flags);
+        ok(status == STATUS_NOT_FOUND, "unpackaged real token: got %#lx\n", status);
+        CloseHandle(real_token);
+    }
+}
+
 START_TEST(rtl)
 {
     InitFunctionPtrs();
@@ -5610,4 +5672,5 @@ START_TEST(rtl)
     test_RtlCreateServiceSid();
     test_RtlDeriveCapabilitySidsFromName();
     test_pointer_encoding();
+    test_RtlQueryPackageIdentity();
 }

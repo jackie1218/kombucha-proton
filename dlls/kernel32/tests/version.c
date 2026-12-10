@@ -1304,6 +1304,36 @@ static void test_package_info(void)
     length = ARRAY_SIZE(path);
     ret = pGetPackagePath(id, 0, &length, path);
     ok(ret == ERROR_NOT_FOUND, "Got unexpected ret %u.\n", ret);
+
+    {
+        PACKAGE_ID test_id = {0};
+        UINT32 test_len = 0;
+        WCHAR test_buf[256];
+
+        test_id.processorArchitecture = PROCESSOR_ARCHITECTURE_INTEL;
+        test_id.version.Major = 1;
+        test_id.version.Minor = 2;
+        test_id.version.Build = 3;
+        test_id.version.Revision = 4;
+        test_id.name = (WCHAR *)L"name";
+        test_id.publisher = (WCHAR *)L"publisher";
+        test_id.resourceId = (WCHAR *)L"resourceid";
+        test_id.publisherId = (WCHAR *)L"1234567890abc";
+        ret = pPackageFullNameFromId(&test_id, &test_len, NULL);
+        ok(ret == ERROR_INSUFFICIENT_BUFFER, "Unexpected ret %ld.\n", ret);
+
+        ret = pPackageFullNameFromId(&test_id, &test_len, test_buf);
+        ok(!ret, "Unexpected ret %ld.\n", ret);
+        ok(!wcscmp(test_buf, L"name_1.2.3.4_x86_resourceid_1234567890abc"),
+                "Unexpected full name %s.\n", debugstr_w(test_buf));
+
+        /* Publisher ID is calculated if not provided. */
+        test_id.publisherId = NULL;
+        ret = pPackageFullNameFromId(&test_id, &test_len, test_buf);
+        ok(!ret, "Unexpected ret %ld.\n", ret);
+        ok(!wcscmp(test_buf, L"name_1.2.3.4_x86_resourceid_0mk95qz5wh294"),
+                "Unexpected full name %s.\n", debugstr_w(test_buf));
+    }
 }
 
 START_TEST(version)

@@ -343,6 +343,7 @@ SOURCES = \
 	featurestagingapi.h \
 	fibersapi.h \
 	fileapi.h \
+	fileapifromapp.h \
 	filter.idl \
 	fltdefs.h \
 	fontsub.h \
