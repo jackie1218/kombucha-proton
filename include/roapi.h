@@ -38,6 +38,11 @@ typedef struct _RO_REGISTRATION_COOKIE *RO_REGISTRATION_COOKIE;
 #endif
 typedef HRESULT (WINAPI *PFNGETACTIVATIONFACTORY)(HSTRING, IActivationFactory **);
 
+#ifndef __IApartmentShutdown_FWD_DEFINED__
+#define __IApartmentShutdown_FWD_DEFINED__
+typedef interface IApartmentShutdown IApartmentShutdown;
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -46,6 +51,13 @@ HRESULT WINAPI RoActivateInstance(HSTRING classid, IInspectable **instance);
 HRESULT WINAPI RoGetActivationFactory(HSTRING classid, REFIID iid, void **class_factory);
 HRESULT WINAPI RoInitialize(RO_INIT_TYPE type);
 void WINAPI RoUninitialize(void);
+HRESULT WINAPI RoGetApartmentIdentifier(UINT64 *identifier);
+HRESULT WINAPI RoRegisterActivationFactories(HSTRING *classes, PFNGETACTIVATIONFACTORY *callbacks,
+                                             UINT32 count, RO_REGISTRATION_COOKIE *cookie);
+void WINAPI RoRevokeActivationFactories(RO_REGISTRATION_COOKIE cookie);
+HRESULT WINAPI RoRegisterForApartmentShutdown(IApartmentShutdown *callback, UINT64 *identifier,
+                                              APARTMENT_SHUTDOWN_REGISTRATION_COOKIE *cookie);
+HRESULT WINAPI RoUnregisterForApartmentShutdown(APARTMENT_SHUTDOWN_REGISTRATION_COOKIE cookie);
 
 #ifdef __cplusplus
 }

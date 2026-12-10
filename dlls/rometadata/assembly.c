@@ -140,8 +140,8 @@ DEFINE_CODED_IDX(HasCustomAttribute,
                  TABLE_INTERFACEIMPL,
                  TABLE_MEMBERREF,
                  TABLE_MODULE,
-                 TABLE_PROPERTY,
                  TABLE_DECLSECURITY,
+                 TABLE_PROPERTY,
                  TABLE_EVENT,
                  TABLE_STANDALONESIG,
                  TABLE_MODULEREF,
@@ -470,6 +470,9 @@ struct assembly
 
     const struct stream_tables_hdr *tables_hdr;
     struct table_info tables[TABLE_MAX];
+    DWORD pe_kind;
+    DWORD pe_machine;
+    char version[256];
 };
 
 static BOOL pe_rva_to_offset(const IMAGE_SECTION_HEADER *sections, UINT32 num_sections, UINT32 rva, UINT32 *offset)
@@ -542,19 +545,50 @@ static ULONG assembly_get_coded_index_size(const assembly_t *assembly, const str
 #define TokenFromTable(idx) ((idx) << 24)
 
 /* Encode a coded index value as a token. The table and column *must* point to a coded index type. */
-ULONG metadata_coded_value_as_token(ULONG table_idx, ULONG column_idx, ULONG value)
+HRESULT metadata_coded_value_as_token(ULONG table_idx, ULONG column_idx, ULONG value, ULONG *token)
 {
     const struct table_column *column;
-    ULONG table_mask, tag_bits;
+    ULONG table_mask, tag_bits, tag, rid;
+    enum table target_table;
 
-    assert(table_idx < TABLE_MAX && column_idx < table_schemas[table_idx]->columns_len);
+    if (table_idx >= TABLE_MAX || column_idx >= table_schemas[table_idx]->columns_len)
+        return E_INVALIDARG;
     column = &table_schemas[table_idx]->columns[column_idx];
-    assert(column->type == COLUMN_CODED_IDX);
+    if (column->type != COLUMN_CODED_IDX)
+        return E_INVALIDARG;
 
     tag_bits = bit_width(column->size.coded.len);
     table_mask = ((1UL << tag_bits) - 1);
-    assert((value & table_mask) < column->size.coded.len);
-    return TokenFromRid((value & ~table_mask) >> tag_bits, TokenFromTable(column->size.coded.tables[value & table_mask]));
+    tag = value & table_mask;
+    if (tag >= column->size.coded.len)
+        return CLDB_E_FILE_CORRUPT;
+    target_table = column->size.coded.tables[tag];
+    if (target_table >= TABLE_MAX)
+        return CLDB_E_FILE_CORRUPT;
+    rid = (value & ~table_mask) >> tag_bits;
+    if (rid > RID_MAX)
+        return CLDB_E_FILE_CORRUPT;
+    *token = TokenFromRid(rid, TokenFromTable(target_table));
+    return S_OK;
+}
+
+/* Return addr + offset, with bounds (should be able to read size bytes) and overflow check.
+ * addr should be obtained via assembly_base_offset. */
+static const void *assembly_addr_offset(const assembly_t *assembly, const void *addr, ULONG offset, SIZE_T size)
+{
+    const UINT_PTR max_addr = (UINT_PTR)assembly->data + assembly->size;
+    const UINT_PTR new_addr = (UINT_PTR)addr + offset;
+
+    assert((BYTE *)addr >= assembly->data && (UINT_PTR)addr < (UINT_PTR)(assembly->data + assembly->size));
+
+    if (new_addr < (UINT_PTR)addr || new_addr + size < new_addr || new_addr >= max_addr || new_addr + size > max_addr)
+        return NULL;
+    return (void *)new_addr;
+}
+
+static const void *assembly_base_offset(const assembly_t *assembly, ULONG offset, SIZE_T size)
+{
+    return assembly_addr_offset(assembly, assembly->data, offset, size);
 }
 
 static HRESULT assembly_calculate_table_sizes(assembly_t *assembly, enum table table)
@@ -583,7 +617,7 @@ static HRESULT assembly_calculate_table_sizes(assembly_t *assembly, enum table t
             column_size = assembly_heap_idx_size(assembly, column->size.heap);
             break;
         case COLUMN_TABLE_IDX:
-            column_size = assembly_get_table_index_size(assembly, table);
+            column_size = assembly_get_table_index_size(assembly, column->size.table);
             break;
         case COLUMN_CODED_IDX:
             column_size = assembly_get_coded_index_size(assembly, &column->size.coded);
@@ -598,8 +632,10 @@ static HRESULT assembly_calculate_table_sizes(assembly_t *assembly, enum table t
 
 static HRESULT assembly_parse_metadata_tables(assembly_t *assembly)
 {
-    const BYTE *cur_table, *tables_stream_start = assembly->stream_tables.start;
-    ULONG num_tables = 0;
+    const BYTE *tables_stream_start = assembly->stream_tables.start;
+    UINT64 offset;
+    ULONG num_tables = 0, num_rows;
+    HRESULT hr;
     int i;
 
     for (i = 0; i < 64; i++)
@@ -610,26 +646,33 @@ static HRESULT assembly_parse_metadata_tables(assembly_t *assembly)
         num_tables++;
     }
 
-    cur_table = tables_stream_start + offsetof(struct stream_tables_hdr, table_rows[num_tables]);
-    if ((UINT_PTR)(cur_table - assembly->data) > assembly->size) return CLDB_E_FILE_CORRUPT;
+    offset = offsetof(struct stream_tables_hdr, table_rows[num_tables]);
+    if (offset > assembly->stream_tables.size) return CLDB_E_FILE_CORRUPT;
 
     num_tables = 0;
     for (i = 0; i < TABLE_MAX; i++)
     {
         if (!assembly_table_exists(assembly, i)) continue;
-        assembly->tables[i].num_rows = assembly->tables_hdr->table_rows[num_tables++];
+        num_rows = assembly->tables_hdr->table_rows[num_tables++];
+        if (num_rows > RID_MAX) return CLDB_E_FILE_CORRUPT;
+        assembly->tables[i].num_rows = num_rows;
     }
 
     for (i = 0; i < TABLE_MAX; i++)
     {
         struct table_info *table = &assembly->tables[i];
 
-        assembly_calculate_table_sizes(assembly, i);
+        if (FAILED((hr = assembly_calculate_table_sizes(assembly, i))))
+            return hr;
         if (assembly_table_exists(assembly, i))
         {
-            table->start = cur_table;
-            cur_table += (size_t)(assembly->tables[i].num_rows * table->row_size);
-            if ((UINT_PTR)(cur_table - assembly->data) > assembly->size) return CLDB_E_FILE_CORRUPT;
+            const ULONG rows = table->num_rows;
+            UINT64 table_bytes = (UINT64)rows * table->row_size;
+
+            if (table_bytes > assembly->stream_tables.size - offset)
+                return CLDB_E_FILE_CORRUPT;
+            table->start = tables_stream_start + offset;
+            offset += table_bytes;
         }
     }
     return S_OK;
@@ -637,62 +680,88 @@ static HRESULT assembly_parse_metadata_tables(assembly_t *assembly)
 
 static HRESULT assembly_parse_headers(assembly_t *assembly)
 {
-    const IMAGE_DOS_HEADER *dos_hdr = (IMAGE_DOS_HEADER *)assembly->data;
+    const struct stream_hdr *md_stream_hdr;
     const IMAGE_SECTION_HEADER *sections;
     const IMAGE_NT_HEADERS32 *nt_hdrs;
     const IMAGE_COR20_HEADER *cor_hdr;
     const struct metadata_hdr *md_hdr;
-    const BYTE *streams_cur, *md_start, *ptr;
     UINT32 rva, num_sections, offset;
-    UINT8 num_streams, i;
+    const IMAGE_DOS_HEADER *dos_hdr;
+    UINT16 num_streams, i;
+    const BYTE *after_ver, *ptr;
+    SIZE_T sections_bytes;
 
     if (!assembly->size) return CLDB_E_NO_DATA;
-    if (assembly->size < sizeof(IMAGE_DOS_HEADER) || dos_hdr->e_magic != IMAGE_DOS_SIGNATURE ||
-        assembly->size < (dos_hdr->e_lfanew + sizeof(IMAGE_NT_HEADERS32)))
-        return CLDB_E_FILE_CORRUPT;
 
-    nt_hdrs = (IMAGE_NT_HEADERS32 *)(assembly->data + dos_hdr->e_lfanew);
-    if (!(num_sections = nt_hdrs->FileHeader.NumberOfSections)) return CLDB_E_FILE_CORRUPT;
+    dos_hdr = assembly_base_offset(assembly, 0, sizeof(*dos_hdr));
+    if (!dos_hdr || dos_hdr->e_magic != IMAGE_DOS_SIGNATURE) return CLDB_E_FILE_CORRUPT;
+
+    nt_hdrs = assembly_base_offset(assembly, dos_hdr->e_lfanew, sizeof(*nt_hdrs));
+    if (!nt_hdrs || !(num_sections = nt_hdrs->FileHeader.NumberOfSections)) return CLDB_E_FILE_CORRUPT;
+
+    if ((SIZE_T)num_sections > ((SIZE_T)-1) / sizeof(*sections))
+        return CLDB_E_FILE_CORRUPT;
+    sections_bytes = (SIZE_T)num_sections * sizeof(*sections);
+
+    assembly->pe_machine = nt_hdrs->FileHeader.Machine;
+    assembly->pe_kind = 0;
+
     switch (nt_hdrs->OptionalHeader.Magic)
     {
     case IMAGE_NT_OPTIONAL_HDR32_MAGIC:
         rva = nt_hdrs->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR].VirtualAddress;
-        sections = (IMAGE_SECTION_HEADER *)(assembly->data + dos_hdr->e_lfanew + sizeof(IMAGE_NT_HEADERS32));
+        sections = assembly_addr_offset(assembly, nt_hdrs, sizeof(*nt_hdrs), sections_bytes);
         break;
     case IMAGE_NT_OPTIONAL_HDR64_MAGIC:
     {
-        const IMAGE_NT_HEADERS64 *hdr64 = (IMAGE_NT_HEADERS64 *)(assembly->data + dos_hdr->e_lfanew);
+        const IMAGE_NT_HEADERS64 *hdr64;
 
-        if (dos_hdr->e_lfanew + sizeof(IMAGE_NT_HEADERS64) > assembly->size) return CLDB_E_FILE_CORRUPT;
+        hdr64 = assembly_base_offset(assembly, dos_hdr->e_lfanew, sizeof(*hdr64));
+        if (!hdr64) return CLDB_E_FILE_CORRUPT;
         rva = hdr64->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR].VirtualAddress;
-        sections = (IMAGE_SECTION_HEADER *)(assembly->data + dos_hdr->e_lfanew + sizeof(IMAGE_NT_HEADERS64));
+        sections = assembly_addr_offset(assembly, nt_hdrs, sizeof(*hdr64), sections_bytes);
+        assembly->pe_kind |= 0x00000004; /* pe32Plus */
         break;
     }
     default:
         return CLDB_E_FILE_CORRUPT;
     }
 
-    if (!pe_rva_to_offset(sections, num_sections, rva, &offset) || offset + sizeof(IMAGE_COR20_HEADER) > assembly->size)
+    if (!sections || !pe_rva_to_offset(sections, num_sections, rva, &offset))
+        return CLDB_E_FILE_CORRUPT;
+    cor_hdr = assembly_base_offset(assembly, offset, sizeof(*cor_hdr));
+    if (!cor_hdr || cor_hdr->cb != sizeof(*cor_hdr)) return CLDB_E_FILE_CORRUPT;
+
+    if (cor_hdr->Flags & COMIMAGE_FLAGS_ILONLY)
+        assembly->pe_kind |= 0x00000001; /* peILonly */
+    if (cor_hdr->Flags & COMIMAGE_FLAGS_32BITREQUIRED)
+        assembly->pe_kind |= 0x00000002; /* pe32BitRequired */
+    if (cor_hdr->Flags & COMIMAGE_FLAGS_32BITPREFERRED)
+        assembly->pe_kind |= 0x00000010; /* pe32BitPreferred */
+
+    if (!(pe_rva_to_offset(sections, num_sections, cor_hdr->MetaData.VirtualAddress, &offset)))
+        return CLDB_E_FILE_CORRUPT;
+    md_hdr = assembly_base_offset(assembly, offset, sizeof(*md_hdr));
+    if (!md_hdr || md_hdr->signature != METADATA_MAGIC || md_hdr->length > 255)
         return CLDB_E_FILE_CORRUPT;
 
-    cor_hdr = (IMAGE_COR20_HEADER *)(assembly->data + offset);
-    if (cor_hdr->cb != sizeof(IMAGE_COR20_HEADER)) return CLDB_E_FILE_CORRUPT;
-    if (!(pe_rva_to_offset(sections, num_sections, cor_hdr->MetaData.VirtualAddress, &offset)) ||
-        offset + sizeof(struct metadata_hdr) > assembly->size)
+    /* Validate Version[length] + Flags (UINT16) + Streams (UINT16) in one bounds check. */
+    after_ver = assembly_addr_offset(assembly, md_hdr,
+                                     offsetof(struct metadata_hdr, version) + md_hdr->length,
+                                     2 * sizeof(UINT16));
+    if (!after_ver) return CLDB_E_FILE_CORRUPT;
+    if (md_hdr->length && md_hdr->version[md_hdr->length - 1] != '\0')
         return CLDB_E_FILE_CORRUPT;
+    memcpy(assembly->version, md_hdr->version, md_hdr->length);
+    assembly->version[md_hdr->length] = '\0';
 
-    md_start = assembly->data + offset;
-    md_hdr = (struct metadata_hdr *)md_start;
-    if (md_hdr->signature != METADATA_MAGIC ||
-        offset + offsetof(struct metadata_hdr, version[md_hdr->length]) + sizeof(UINT16) * 2 > assembly->size)
-        return CLDB_E_FILE_CORRUPT;
-
-    num_streams = *(UINT8 *)(md_start + offsetof(struct metadata_hdr, version[md_hdr->length]) + sizeof(UINT16)); /* Flags */
-    streams_cur = md_start + offsetof(struct metadata_hdr, version[md_hdr->length]) + sizeof(UINT16) * 2; /* Flags + Streams */
+    num_streams = *(const UINT16 *)(after_ver + sizeof(UINT16));
+    if (!num_streams) return CLDB_E_FILE_CORRUPT;
+    md_stream_hdr = assembly_addr_offset(assembly, after_ver, 2 * sizeof(UINT16), sizeof(*md_stream_hdr));
+    if (!md_stream_hdr) return CLDB_E_FILE_CORRUPT;
 
     for (i = 0; i < num_streams; i++)
     {
-        const struct stream_hdr *md_stream_hdr = (struct stream_hdr *)streams_cur;
         const struct
         {
             const char *name;
@@ -709,38 +778,58 @@ static HRESULT assembly_parse_headers(assembly_t *assembly)
         HRESULT hr = CLDB_E_FILE_CORRUPT;
         int j;
 
-        if ((UINT_PTR)(streams_cur - assembly->data) > assembly->size) return CLDB_E_FILE_CORRUPT;
         for (j = 0; j < ARRAY_SIZE(streams); j++)
         {
-            if (!strncmp(streams[j].name, md_stream_hdr->name, streams[j].name_len))
+            /* We can read up to the end of the assembly. */
+            SIZE_T name_max_len = (assembly->data + assembly->size) - ((BYTE *)md_stream_hdr->name);
+            SIZE_T name_len = strnlen(md_stream_hdr->name, name_max_len);
+
+            if (name_len == name_max_len) break;
+            if (name_len == streams[j].name_len && !memcmp(streams[j].name, md_stream_hdr->name, streams[j].name_len))
             {
-                if (md_stream_hdr->offset + md_stream_hdr->size <= assembly->size)
+                const BYTE *start;
+
+                start = assembly_addr_offset(assembly, md_hdr, md_stream_hdr->offset, md_stream_hdr->size);
+                if (start)
                 {
                     streams[j].stream->size = md_stream_hdr->size;
-                    streams[j].stream->start = md_start + md_stream_hdr->offset;
+                    streams[j].stream->start = start;
                     hr = S_OK;
                 }
                 break;
             }
         }
         if (FAILED(hr)) return hr;
-        /* The stream name is padded to the next 4-byte boundary (ECMA-335 Partition II.24.2.2) */
-        streams_cur += offsetof(struct stream_hdr, name[(streams[j].name_len + 4) & ~3]);
+        if (i + 1 < num_streams)
+        {
+            /* The stream name is padded to the next 4-byte boundary (ECMA-335 Partition II.24.2.2) */
+            md_stream_hdr = assembly_addr_offset(assembly, md_stream_hdr,
+                                                 offsetof(struct stream_hdr, name[(streams[j].name_len + 4) & ~3]),
+                                                 sizeof(*md_stream_hdr));
+            if (!md_stream_hdr) return CLDB_E_FILE_CORRUPT;
+        }
     }
 
     /* IMetaDataTables::GetStringHeapSize returns the string heap size without the nul byte padding.
      * Partition II.24.2.3 says that if there is a string heap, the first entry is always the empty string, so
      * we'll only subtract padding bytes as long as stream_strings.size > 1. */
-    ptr = assembly->stream_strings.start + assembly->stream_strings.size - 1;
-    while (assembly->stream_strings.size > 1 && !ptr[0] && !ptr[-1])
+    if (assembly->stream_strings.size)
     {
-        assembly->stream_strings.size--;
-        ptr--;
+        if (assembly->stream_strings.start[0] ||
+            assembly->stream_strings.start[assembly->stream_strings.size - 1])
+            return CLDB_E_FILE_CORRUPT;
+
+        ptr = assembly->stream_strings.start + assembly->stream_strings.size - 1;
+        while (assembly->stream_strings.size > 1 && !ptr[0] && !ptr[-1])
+        {
+            assembly->stream_strings.size--;
+            ptr--;
+        }
     }
 
-    if (assembly->stream_tables.size < sizeof(struct stream_tables_hdr)) return CLDB_E_FILE_CORRUPT;
-    assembly->tables_hdr = (struct stream_tables_hdr *)assembly->stream_tables.start;
-
+    if (!assembly->stream_tables.start || assembly->stream_tables.size < sizeof(struct stream_tables_hdr))
+        return CLDB_E_FILE_CORRUPT;
+    assembly->tables_hdr = (const struct stream_tables_hdr *)assembly->stream_tables.start;
     return assembly_parse_metadata_tables(assembly);
 }
 
@@ -944,11 +1033,11 @@ HRESULT assembly_get_blob(const assembly_t *assembly, ULONG idx, const BYTE **bl
     ULONG size, size_len;
     const BYTE *ptr;
 
-    if (idx >= assembly->stream_blobs.size) return E_INVALIDARG;
+    if (!assembly->stream_blobs.start || idx >= assembly->stream_blobs.size) return E_INVALIDARG;
     ptr = assembly->stream_blobs.start + idx;
-    /* We can decode upto the end of the blobs stream. */
+    /* We can decode up to the end of the blobs stream without pointer-wrap overflow. */
     if (!decode_int(ptr, assembly->stream_blobs.size - idx, &size, &size_len) ||
-        ptr + size_len >= assembly->stream_blobs.start + assembly->stream_blobs.size)
+        size > assembly->stream_blobs.size - idx - size_len)
         return E_INVALIDARG;
     *ret_size = size;
     *blob = ptr + size_len;
@@ -957,7 +1046,18 @@ HRESULT assembly_get_blob(const assembly_t *assembly, ULONG idx, const BYTE **bl
 
 const GUID *assembly_get_guid(const assembly_t *assembly, ULONG idx)
 {
-    ULONG offset = (idx - 1) * sizeof(GUID); /* Indices into the GUID heap are 1-based */
+    if (!idx || !assembly->stream_guids.start || (idx - 1) >= assembly->stream_guids.size / sizeof(GUID))
+        return NULL;
+    return (const GUID *)(assembly->stream_guids.start + (size_t)(idx - 1) * sizeof(GUID));
+}
 
-    return offset < assembly->stream_guids.size ? (const GUID *)(assembly->stream_guids.start + offset) : NULL;
+const char *assembly_get_version(const assembly_t *assembly)
+{
+    return assembly->version;
+}
+
+void assembly_get_pe_kind(const assembly_t *assembly, DWORD *pe_kind, DWORD *machine)
+{
+    if (pe_kind) *pe_kind = assembly->pe_kind;
+    if (machine) *machine = assembly->pe_machine;
 }

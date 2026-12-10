@@ -105,6 +105,9 @@ enum table
     TABLE_MAX                    = 0x2d
 };
 
+/* mdTokens use 3 bytes for the row ID, the maximum number of rows is thus 2**24 - 1. */
+#define RID_MAX 0xffffff
+
 extern HRESULT assembly_open_from_file(const WCHAR *path, assembly_t **out);
 extern HRESULT assembly_open_from_data(const BYTE *data, ULONG data_size, assembly_t **out);
 extern void assembly_free(assembly_t *assembly);
@@ -114,6 +117,8 @@ extern ULONG assembly_get_heap_size(const assembly_t *assembly, enum heap_type h
 extern const char *assembly_get_string(const assembly_t *assembly, ULONG idx);
 extern HRESULT assembly_get_blob(const assembly_t *assembly, ULONG idx, const BYTE **blob, ULONG *size);
 extern const GUID *assembly_get_guid(const assembly_t *assembly, ULONG idx);
-extern ULONG metadata_coded_value_as_token(ULONG table_idx, ULONG column_idx, ULONG value);
+extern const char *assembly_get_version(const assembly_t *assembly);
+extern void assembly_get_pe_kind(const assembly_t *assembly, DWORD *pe_kind, DWORD *machine);
+extern HRESULT metadata_coded_value_as_token(ULONG table_idx, ULONG column_idx, ULONG value, ULONG *token);
 
 #endif /* __WINE_ROMETADATA_PRIVATE__ */

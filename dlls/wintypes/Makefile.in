@@ -1,12 +1,14 @@
 MODULE    = wintypes.dll
 IMPORTLIB = wintypes
-IMPORTS   = combase
+IMPORTS   = combase kernelbase
 
 SOURCES = \
 	buffer.c \
 	classes.idl \
 	main.c \
 	map.c \
+	memorybuffer.c \
 	propertyset.c \
 	storage.c \
+	wintypes.rc \
 	wintypes_private.idl
