@@ -1,7 +1,7 @@
 @ stdcall BCryptAddContextFunctionProvider(long wstr long wstr wstr long) bcrypt.BCryptAddContextFunctionProvider
 @ stdcall BCryptCloseAlgorithmProvider(ptr long) bcrypt.BCryptCloseAlgorithmProvider
 @ stdcall BCryptCreateHash(ptr ptr ptr long ptr long long) bcrypt.BCryptCreateHash
-@ stub BCryptCreateMultiHash
+@ stdcall BCryptCreateMultiHash(ptr ptr long ptr long ptr long long) bcrypt.BCryptCreateMultiHash
 @ stdcall BCryptDecrypt(ptr ptr long ptr ptr long ptr long ptr long) bcrypt.BCryptDecrypt
 @ stdcall BCryptDeriveKey(ptr wstr ptr ptr long ptr long) bcrypt.BCryptDeriveKey
 @ stdcall BCryptDeriveKeyCapi(ptr ptr ptr long long) bcrypt.BCryptDeriveKeyCapi
@@ -29,10 +29,10 @@
 @ stdcall BCryptImportKeyPair(ptr ptr wstr ptr ptr long long) bcrypt.BCryptImportKeyPair
 @ stdcall BCryptKeyDerivation(ptr ptr ptr long ptr long) bcrypt.BCryptKeyDerivation
 @ stdcall BCryptOpenAlgorithmProvider(ptr wstr wstr long) bcrypt.BCryptOpenAlgorithmProvider
-@ stub BCryptProcessMultiOperations
+@ stdcall BCryptProcessMultiOperations(ptr long ptr long long) bcrypt.BCryptProcessMultiOperations
 @ stub BCryptRegisterConfigChangeNotify
 @ stdcall BCryptRegisterProvider(wstr long ptr) bcrypt.BCryptRegisterProvider
-@ stub BCryptResolveProviders
+@ stdcall BCryptResolveProviders(wstr long wstr wstr long long ptr ptr) bcrypt.BCryptResolveProviders
 @ stdcall BCryptSecretAgreement(ptr ptr ptr long) bcrypt.BCryptSecretAgreement
 @ stdcall BCryptSetProperty(ptr wstr ptr long long) bcrypt.BCryptSetProperty
 @ stdcall BCryptSignHash(ptr ptr ptr long ptr long ptr long) bcrypt.BCryptSignHash

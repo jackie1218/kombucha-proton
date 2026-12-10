@@ -3824,11 +3824,11 @@ NTSTATUS WINAPI NtQuerySystemInformation( SYSTEM_INFORMATION_CLASS class,
 
         if (size < sizeof(*sppi) || (size % sizeof(*sppi)) != 0)
         {
-            len = cpu_count * sizeof(*sppi);
+            len = peb->NumberOfProcessors * sizeof(*sppi);
             ret = STATUS_INFO_LENGTH_MISMATCH;
             break;
         }
-        out_cpus = min( cpu_count, (unsigned int)(size / sizeof(*sppi)) );
+        out_cpus = min( peb->NumberOfProcessors, (unsigned int)(size / sizeof(*sppi)) );
         if (!(sppi = calloc( out_cpus, sizeof(*sppi) )))
         {
             ret = STATUS_NO_MEMORY;

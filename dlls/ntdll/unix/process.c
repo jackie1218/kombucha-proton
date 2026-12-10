@@ -1844,7 +1844,7 @@ NTSTATUS WINAPI NtQueryInformationProcess( HANDLE handle, PROCESSINFOCLASS class
             SERVER_END_REQ;
             if (ret) return ret;
 
-            if (handle == GetCurrentProcess() || target_pid == pid)
+            if (handle == GetCurrentProcess() || target_pid == HandleToULong( NtCurrentTeb()->ClientId.UniqueProcess ))
             {
                 static ULONG64 last_cycles;
                 ULONG64 prev;
@@ -1951,7 +1951,7 @@ NTSTATUS WINAPI NtQueryInformationProcess( HANDLE handle, PROCESSINFOCLASS class
             SERVER_END_REQ;
             if (ret) return ret;
 
-            if (handle == GetCurrentProcess() || target_pid == pid)
+            if (handle == GetCurrentProcess() || target_pid == HandleToULong( NtCurrentTeb()->ClientId.UniqueProcess ))
             {
                 if (peb && peb->ProcessParameters)
                     cmdline = peb->ProcessParameters->CommandLine;

@@ -7616,7 +7616,7 @@ static void test_root_directory(void)
     {
         const WCHAR *root, *name;
         NTSTATUS status, rename_status;
-        bool dir_obj;
+        BOOL dir_obj;
     }
     tests[] =
     {
@@ -7631,11 +7631,11 @@ static void test_root_directory(void)
         {L"\\??\\C:", L"windows",               STATUS_INVALID_PARAMETER, STATUS_INVALID_PARAMETER},
         {L"\\??\\C:", L"\\",                    STATUS_INVALID_PARAMETER, STATUS_INVALID_PARAMETER},
         {L"\\??\\C:", L"",                      STATUS_INVALID_PARAMETER, STATUS_INVALID_PARAMETER},
-        {L"\\??", L"C:",                        STATUS_SUCCESS,           STATUS_OBJECT_TYPE_MISMATCH, true},
-        {L"\\??", L"C:\\",                      STATUS_SUCCESS,           STATUS_OBJECT_TYPE_MISMATCH, true},
-        {L"\\??", L"C:\\windows",               STATUS_SUCCESS,           STATUS_OBJECT_TYPE_MISMATCH, true},
+        {L"\\??", L"C:",                        STATUS_SUCCESS,           STATUS_OBJECT_TYPE_MISMATCH, TRUE},
+        {L"\\??", L"C:\\",                      STATUS_SUCCESS,           STATUS_OBJECT_TYPE_MISMATCH, TRUE},
+        {L"\\??", L"C:\\windows",               STATUS_SUCCESS,           STATUS_OBJECT_TYPE_MISMATCH, TRUE},
         /* ?? is apparently special and can't be used here, but GLOBAL?? is equivalent */
-        {L"\\", L"GLOBAL??\\C:\\windows",       STATUS_SUCCESS,           STATUS_OBJECT_TYPE_MISMATCH, true},
+        {L"\\", L"GLOBAL??\\C:\\windows",       STATUS_SUCCESS,           STATUS_OBJECT_TYPE_MISMATCH, TRUE},
         {L"\\SystemRoot", L"\\system32",        STATUS_INVALID_PARAMETER, STATUS_INVALID_PARAMETER},
         {L"\\SystemRoot", L"system32",          STATUS_SUCCESS,           STATUS_OBJECT_NAME_COLLISION},
     };

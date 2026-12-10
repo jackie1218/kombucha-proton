@@ -845,8 +845,7 @@ static void display_info_get_screen_metrics( struct display_info *impl, UINT32 *
     {
         if (device_name && device_name_len)
         {
-            wcsncpy( device_name, mi.szDevice, device_name_len - 1 );
-            device_name[device_name_len - 1] = 0;
+            lstrcpynW( device_name, mi.szDevice, device_name_len );
         }
         memset( &dm, 0, sizeof(dm) );
         dm.dmSize = sizeof(dm);

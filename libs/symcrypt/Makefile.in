@@ -1,4 +1,4 @@
-STATICLIB = libsymcrypt.a
+EXTLIB    = libsymcrypt.a
 EXTRAINCL = $(SYMCRYPT_PE_CFLAGS) -I$(srcdir)/lib -DSYMCRYPT_PLATFORM_WINE=1
 
 SOURCES = \

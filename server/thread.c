@@ -1957,7 +1957,7 @@ DECL_HANDLER(terminate_thread)
 
     if (!req->handle)
     {
-        if (current->process->user_threads <= 1)
+        if (current->process->running_threads <= 1)
         {
             set_error( STATUS_CANT_TERMINATE_SELF );
             return;

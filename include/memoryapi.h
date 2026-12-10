@@ -14,6 +14,13 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
+#ifndef _MEMORY_API_H_
+#define _MEMORY_API_H_
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef enum WIN32_MEMORY_INFORMATION_CLASS
 {
     MemoryRegionInfo

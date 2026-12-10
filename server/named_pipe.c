@@ -1949,7 +1949,7 @@ DECL_HANDLER(create_named_pipe)
             release_object( pipe );
             return;
         }
-        if (pipe->sharing != req->sharing || req->disposition == FILE_CREATE || params.sd)
+        if (pipe->sharing != req->sharing || req->disposition == FILE_CREATE || sd)
         {
             set_error( STATUS_ACCESS_DENIED );
             release_object( pipe );

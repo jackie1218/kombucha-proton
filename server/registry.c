@@ -2216,12 +2216,12 @@ void init_registry(void)
             set_value( key, &symlink_str, REG_LINK, controlset001_path, sizeof(controlset001_path) );
             release_object( key );
         }
-        if ((key = create_key_recursive( hklm, hwprof_0001_name, current_time )))
+        if ((key = create_key_recursive( hklm, &hwprof_0001_name, current_time )))
             release_object( key );
-        if ((key = create_key_recursive( hklm, hwprof_current_name, current_time )))
+        if ((key = create_key_recursive( hklm, &hwprof_current_name, current_time )))
         {
             key->flags |= KEY_SYMLINK;
-            set_value( key, symlink_str, REG_LINK, hwprof_0001_path, sizeof(hwprof_0001_path) );
+            set_value( key, &symlink_str, REG_LINK, hwprof_0001_path, sizeof(hwprof_0001_path) );
             release_object( key );
         }
     }

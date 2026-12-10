@@ -4907,9 +4907,6 @@ static NTSTATUS resolve_reparse_point( int fd, int root_fd, OBJECT_ATTRIBUTES *a
                         BOOL add_sep = (root_chars > 0 && root_obj.info.Name.Buffer[root_chars - 1] != '\\');
                         ULONG full_len = root_chars + (add_sep ? 1 : 0) + orig_nt_pos + target_len;
                         WCHAR *full_nt = malloc( (full_len + 1 + remainder_len + 1) * sizeof(WCHAR) );
-                        unsigned int dummy_nt_pos = 0;
-                        int dummy_unix_len = 0;
-
                         if (full_nt)
                         {
                             memcpy( full_nt, root_obj.info.Name.Buffer, root_chars * sizeof(WCHAR) );
@@ -4918,8 +4915,7 @@ static NTSTATUS resolve_reparse_point( int fd, int root_fd, OBJECT_ATTRIBUTES *a
                             memcpy( full_nt + root_chars + orig_nt_pos, target, target_len * sizeof(WCHAR) );
                             full_nt[full_len] = 0;
 
-                            status = collapse_relative_symlink( full_nt, full_len, &collapsed_len,
-                                                                &dummy_nt_pos, "", &dummy_unix_len );
+                            status = collapse_relative_symlink( full_nt, full_len, &collapsed_len );
                             if (!status)
                             {
                                 char *new_unix_name;

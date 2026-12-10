@@ -37,7 +37,7 @@
 @ stdcall EvtOpenPublisherMetadata(ptr wstr wstr long long)
 @ stdcall EvtOpenSession(long ptr long long)
 @ stdcall EvtQuery(ptr wstr wstr long)
-@ stub EvtRender
+@ stdcall EvtRender(ptr ptr long long ptr ptr ptr)
 @ stdcall EvtSaveChannelConfig(ptr long)
 @ stdcall EvtSeek(ptr int64 ptr long long)
 @ stdcall EvtSetChannelConfigProperty(ptr long long ptr)

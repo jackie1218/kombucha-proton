@@ -410,6 +410,7 @@ SOURCES = \
 	inputscope.idl \
 	inseng.idl \
 	inspectable.idl \
+	intsafe.h \
 	interactioncontext.h \
 	intshcut.h \
 	ioringapi.h \

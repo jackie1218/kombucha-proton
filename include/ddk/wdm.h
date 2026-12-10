@@ -304,6 +304,7 @@ typedef struct _VPB {
 #define POOL_RAISE_IF_ALLOCATION_FAILURE 0x0010
 #define POOL_COLD_ALLOCATION             0x0100
 #define POOL_NX_ALLOCATION               0x0200
+#define POOL_ZERO_ALLOCATION             0x0400
 
 typedef enum _POOL_TYPE {
   NonPagedPool,
@@ -332,6 +333,18 @@ typedef ULONG64 POOL_FLAGS;
 #define POOL_FLAG_RESERVED3             0x00000400
 #define POOL_FLAG_LAST_KNOWN_REQUIRED   POOL_FLAG_RESERVED3
 #define POOL_FLAG_REQUIRED_END          0x80000000
+
+typedef enum _EX_POOL_PRIORITY {
+  LowPoolPriority = 0,
+  LowPoolPrioritySpecialPoolOverrun = 8,
+  LowPoolPrioritySpecialPoolUnderrun = 9,
+  NormalPoolPriority = 16,
+  NormalPoolPrioritySpecialPoolOverrun = 24,
+  NormalPoolPrioritySpecialPoolUnderrun = 25,
+  HighPoolPriority = 32,
+  HighPoolPrioritySpecialPoolOverrun = 40,
+  HighPoolPrioritySpecialPoolUnderrun = 41
+} EX_POOL_PRIORITY;
 
 typedef enum _POOL_EXTENDED_PARAMETER_TYPE {
   PoolExtendedParameterInvalidType = 0,
@@ -504,6 +517,26 @@ typedef struct _DEVICE_OBJECT {
   PVOID  Reserved;
 } DEVICE_OBJECT;
 typedef struct _DEVICE_OBJECT *PDEVICE_OBJECT;
+
+struct _DEVICE_OBJECT_POWER_EXTENSION;
+typedef struct _DEVOBJ_EXTENSION {
+  CSHORT Type;
+  USHORT Size;
+  PDEVICE_OBJECT DeviceObject;
+  ULONG PowerFlags;
+  struct _DEVICE_OBJECT_POWER_EXTENSION *Dope;
+  ULONG ExtensionFlags;
+  PVOID DeviceNode;
+  PDEVICE_OBJECT AttachedTo;
+  LONG StartIoCount;
+  LONG StartIoKey;
+  ULONG StartIoFlags;
+  PVPB Vpb;
+  PVOID DependencyNode;
+  PVOID InterruptContext;
+  LONG InterruptCount;
+  PVOID VerifierContext;
+} DEVOBJ_EXTENSION, *PDEVOBJ_EXTENSION;
 
 typedef struct _DEVICE_RELATIONS {
   ULONG Count;

@@ -225,7 +225,7 @@ static HRESULT WINAPI mch_Invoke( IMapChangedEventHandler_HSTRING_IInspectable *
     impl->last_key[0] = 0;
     if (key)
     {
-        wcsncpy( impl->last_key, WindowsGetStringRawBuffer( key, NULL ), ARRAY_SIZE(impl->last_key) - 1 );
+        lstrcpynW( impl->last_key, WindowsGetStringRawBuffer( key, NULL ), ARRAY_SIZE(impl->last_key) );
         WindowsDeleteString( key );
     }
     InterlockedIncrement( &impl->count );

@@ -1168,7 +1168,7 @@ NTSTATUS WINAPI NtNotifyChangeMultipleKeys( HANDLE key, ULONG count, OBJECT_ATTR
     }
     else
     {
-        if (!(user = alloc_fileio( sizeof(*user), reg_notify_async_cb )))
+        if (!(user = alloc_fileio( sizeof(*user), reg_notify_async_cb, key )))
             return STATUS_NO_MEMORY;
     }
 

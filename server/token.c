@@ -1575,7 +1575,7 @@ DECL_HANDLER(open_token)
                     struct token *check_tok = (req->flags & OPEN_TOKEN_AS_SELF)
                         ? current->process->token
                         : (current->token ? current->token : current->process->token);
-                    unsigned int access = map_obj_access( &thread->token->obj, req->access );
+                    unsigned int access = thread->token->obj.ops->map_access( &thread->token->obj, req->access );
                     if (check_object_access( check_tok, &thread->token->obj, &access ))
                         reply->token = alloc_handle_no_access_check( current->process, thread->token,
                                                                      access, attr );
@@ -1770,7 +1770,6 @@ DECL_HANDLER(duplicate_token)
         {
             set_error( STATUS_INVALID_PARAMETER );
             release_object( src_token );
-            if (root) release_object( root );
             return;
         }
         {

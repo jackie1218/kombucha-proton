@@ -2969,7 +2969,7 @@ NTSTATUS WINAPI NtSetInformationThread( HANDLE handle, THREADINFOCLASS class,
 
         if (length != sizeof(*pn)) return STATUS_INFO_LENGTH_MISMATCH;
         if (pn->Group != 0 || pn->Reserved != 0) return STATUS_INVALID_PARAMETER;
-        if (pn->Number != MAXIMUM_PROCESSORS && pn->Number >= cpu_count) return STATUS_INVALID_PARAMETER;
+        if (pn->Number != MAXIMUM_PROCESSORS && pn->Number >= peb->NumberOfProcessors) return STATUS_INVALID_PARAMETER;
 
         SERVER_START_REQ( set_thread_extended_info )
         {
@@ -3109,7 +3109,7 @@ NTSTATUS WINAPI NtSetInformationThread( HANDLE handle, THREADINFOCLASS class,
             req->handle          = wine_server_obj_handle( handle );
             req->mask            = SET_THREAD_EXT_IDEAL_PROCESSOR;
             req->ideal_processor = (*number == MAXIMUM_PROCESSORS) ? ~0u
-                                 : (*number < cpu_count ? *number : (*number % cpu_count));
+                                 : (*number < peb->NumberOfProcessors ? *number : (*number % peb->NumberOfProcessors));
             if (!(status = wine_server_call( req ))) prev = reply->prev_ideal_processor;
         }
         SERVER_END_REQ;
