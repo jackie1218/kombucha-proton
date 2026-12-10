@@ -1,11 +1,11 @@
 1 stub -noname SHCreateReadOnlySharedMemoryStream
 @ stdcall CommandLineToArgvW(wstr ptr)
-@ stub CreateRandomAccessStreamOnFile
+@ stdcall CreateRandomAccessStreamOnFile(wstr long ptr ptr)
 @ stdcall CreateRandomAccessStreamOverStream(ptr long ptr ptr)
-@ stub CreateStreamOverRandomAccessStream
+@ stdcall CreateStreamOverRandomAccessStream(ptr ptr ptr)
 @ stdcall -private DllCanUnloadNow()
-@ stub DllGetActivationFactory
-@ stub DllGetClassObject
+@ stdcall -private DllGetActivationFactory(ptr ptr)
+@ stdcall -private DllGetClassObject(ptr ptr ptr)
 @ stdcall GetCurrentProcessExplicitAppUserModelID(ptr)
 @ stdcall GetDpiForMonitor(long long ptr ptr)
 @ stub GetDpiForShellUIComponent
@@ -31,7 +31,7 @@
 # @ stub IsProcessInIsolatedContainer
 # @ stub IsProcessInWDAGContainer
 # @ stub RecordFeatureError
-# @ stub RecordFeatureUsage
+@ stdcall RecordFeatureUsage(long long long str)
 @ stdcall RegisterScaleChangeEvent(ptr ptr)
 @ stdcall RegisterScaleChangeNotifications(long ptr long ptr)
 @ stub RevokeScaleChangeNotifications
