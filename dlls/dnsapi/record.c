@@ -22,9 +22,11 @@
 #include <stdarg.h>
 #include "windef.h"
 #include "winbase.h"
+#include "winerror.h"
 #include "winnls.h"
 #include "windns.h"
 
+#include "wine/asm.h"
 #include "wine/debug.h"
 #include "dnsapi.h"
 
@@ -108,8 +110,10 @@ static const char *debugstr_section( DNS_SECTION section )
     }
 }
 
-static int strcmpX( LPCVOID str1, LPCVOID str2, BOOL wide )
+static int strcmpX( const void *str1, const void *str2, BOOL wide )
 {
+    if (str1 == str2) return 0;
+    if (!str1 || !str2) return 1;
     if (wide)
         return lstrcmpiW( str1, str2 );
     else
@@ -209,7 +213,7 @@ static const BYTE *get_name( const BYTE *base, const BYTE *end, const BYTE *ptr,
  * DnsRecordCompare                        [DNSAPI.@]
  *
  */
-BOOL WINAPI DnsRecordCompare( PDNS_RECORD r1, PDNS_RECORD r2 )
+BOOL WINAPI DnsRecordCompare( DNS_RECORD *r1, DNS_RECORD *r2 )
 {
     BOOL wide;
     unsigned int i;
@@ -221,7 +225,7 @@ BOOL WINAPI DnsRecordCompare( PDNS_RECORD r1, PDNS_RECORD r2 )
         r1->Flags.S.Section  != r2->Flags.S.Section  ||
         r1->Flags.S.Delete   != r2->Flags.S.Delete   ||
         r1->Flags.S.Unused   != r2->Flags.S.Unused   ||
-        r1->Flags.S.Reserved != r2->Flags.S.Reserved ||
+        (r1->Flags.S.Reserved & ~0x30) != (r2->Flags.S.Reserved & ~0x30) ||
         r1->dwReserved       != r2->dwReserved) return FALSE;
 
     wide = (r1->Flags.S.CharSet == DnsCharSetUnicode || r1->Flags.S.CharSet == DnsCharSetUnknown);
@@ -250,6 +254,7 @@ BOOL WINAPI DnsRecordCompare( PDNS_RECORD r1, PDNS_RECORD r2 )
     case DNS_TYPE_PTR:
     case DNS_TYPE_NS:
     case DNS_TYPE_CNAME:
+    case DNS_TYPE_DNAME:
     case DNS_TYPE_MB:
     case DNS_TYPE_MD:
     case DNS_TYPE_MF:
@@ -320,6 +325,7 @@ BOOL WINAPI DnsRecordCompare( PDNS_RECORD r1, PDNS_RECORD r2 )
         break;
     }
     case DNS_TYPE_KEY:
+    case DNS_TYPE_DNSKEY:
     {
         if (r1->Data.KEY.wFlags      != r2->Data.KEY.wFlags      ||
             r1->Data.KEY.chProtocol  != r2->Data.KEY.chProtocol  ||
@@ -330,7 +336,19 @@ BOOL WINAPI DnsRecordCompare( PDNS_RECORD r1, PDNS_RECORD r2 )
             return FALSE;
         break;
     }
+    case DNS_TYPE_DS:
+    {
+        if (r1->Data.DS.wKeyTag       != r2->Data.DS.wKeyTag       ||
+            r1->Data.DS.chAlgorithm   != r2->Data.DS.chAlgorithm   ||
+            r1->Data.DS.chDigestType  != r2->Data.DS.chDigestType  ||
+            r1->Data.DS.wDigestLength != r2->Data.DS.wDigestLength)
+            return FALSE;
+        if (memcmp( r1->Data.DS.Digest, r2->Data.DS.Digest, r1->Data.DS.wDigestLength ))
+            return FALSE;
+        break;
+    }
     case DNS_TYPE_SIG:
+    case DNS_TYPE_RRSIG:
     {
         if (strcmpX( r1->Data.SIG.pNameSigner, r2->Data.SIG.pNameSigner, wide ))
             return FALSE;
@@ -344,6 +362,28 @@ BOOL WINAPI DnsRecordCompare( PDNS_RECORD r1, PDNS_RECORD r2 )
             r1->Data.SIG.wSignatureLength != r2->Data.SIG.wSignatureLength)
             return FALSE;
         if (memcmp( r1->Data.SIG.Signature, r2->Data.SIG.Signature, r1->Data.SIG.wSignatureLength ))
+            return FALSE;
+        break;
+    }
+    case DNS_TYPE_NSEC:
+    {
+        if (strcmpX( r1->Data.NSEC.pNextDomainName, r2->Data.NSEC.pNextDomainName, wide ))
+            return FALSE;
+        if (r1->Data.NSEC.wTypeBitMapsLength != r2->Data.NSEC.wTypeBitMapsLength)
+            return FALSE;
+        if (memcmp( r1->Data.NSEC.TypeBitMaps, r2->Data.NSEC.TypeBitMaps, r1->Data.NSEC.wTypeBitMapsLength ))
+            return FALSE;
+        break;
+    }
+    case DNS_TYPE_NAPTR:
+    {
+        if (r1->Data.NAPTR.wOrder      != r2->Data.NAPTR.wOrder ||
+            r1->Data.NAPTR.wPreference != r2->Data.NAPTR.wPreference)
+            return FALSE;
+        if (strcmpX( r1->Data.NAPTR.pFlags, r2->Data.NAPTR.pFlags, wide ) ||
+            strcmpX( r1->Data.NAPTR.pService, r2->Data.NAPTR.pService, wide ) ||
+            strcmpX( r1->Data.NAPTR.pRegularExpression, r2->Data.NAPTR.pRegularExpression, wide ) ||
+            strcmpX( r1->Data.NAPTR.pReplacement, r2->Data.NAPTR.pReplacement, wide ))
             return FALSE;
         break;
     }
@@ -447,7 +487,7 @@ BOOL WINAPI DnsRecordCompare( PDNS_RECORD r1, PDNS_RECORD r2 )
     return TRUE;
 }
 
-static LPVOID strdupX( LPCVOID src, DNS_CHARSET in, DNS_CHARSET out )
+static void *strdupX( const void *src, DNS_CHARSET in, DNS_CHARSET out )
 {
     switch (in)
     {
@@ -493,91 +533,29 @@ static LPVOID strdupX( LPCVOID src, DNS_CHARSET in, DNS_CHARSET out )
     return NULL;
 }
 
-/******************************************************************************
- * DnsRecordCopyEx                         [DNSAPI.@]
- *
- */
-PDNS_RECORD WINAPI DnsRecordCopyEx( PDNS_RECORD src, DNS_CHARSET in, DNS_CHARSET out )
+static void *strdupX_opt( const void *src, DNS_CHARSET in, DNS_CHARSET out, BOOL *ok )
 {
-    DNS_RECORD *dst;
-    unsigned int i, size;
+    void *ret;
+    if (!src) return NULL;
+    ret = strdupX( src, in, out );
+    if (!ret) *ok = FALSE;
+    return ret;
+}
 
-    TRACE( "(%p,%d,%d)\n", src, in, out );
-
-    size = FIELD_OFFSET(DNS_RECORD, Data) + src->wDataLength;
-    dst = malloc( size );
-    if (!dst) return NULL;
-
-    memcpy( dst, src, size );
-
-    if (src->Flags.S.CharSet == DnsCharSetUtf8 ||
-        src->Flags.S.CharSet == DnsCharSetAnsi ||
-        src->Flags.S.CharSet == DnsCharSetUnicode) in = src->Flags.S.CharSet;
-
-    dst->Flags.S.CharSet = out;
-    dst->pName = strdupX( src->pName, in, out );
-    if (!dst->pName) goto error;
+static BOOL get_copy_data_size( const DNS_RECORD *src, size_t *out_size )
+{
+    size_t sz;
 
     switch (src->wType)
     {
-    case DNS_TYPE_HINFO:
-    case DNS_TYPE_ISDN:
-    case DNS_TYPE_TEXT:
-    case DNS_TYPE_X25:
-    {
-        for (i = 0; i < src->Data.TXT.dwStringCount; i++)
-        {
-            dst->Data.TXT.pStringArray[i] = strdupX( src->Data.TXT.pStringArray[i], in, out );
-            if (!dst->Data.TXT.pStringArray[i])
-            {
-                while (i > 0) free( dst->Data.TXT.pStringArray[--i] );
-                goto error;
-            }
-        }
+    case DNS_TYPE_A:
+        sz = sizeof(src->Data.A);
         break;
-    }
-    case DNS_TYPE_MINFO:
-    case DNS_TYPE_RP:
-    {
-        dst->Data.MINFO.pNameMailbox = strdupX( src->Data.MINFO.pNameMailbox, in, out );
-        if (!dst->Data.MINFO.pNameMailbox) goto error;
-
-        dst->Data.MINFO.pNameErrorsMailbox = strdupX( src->Data.MINFO.pNameErrorsMailbox, in, out );
-        if (!dst->Data.MINFO.pNameErrorsMailbox)
-        {
-            free( dst->Data.MINFO.pNameMailbox );
-            goto error;
-        }
-
-        dst->wDataLength = sizeof(dst->Data.MINFO);
-        if (out == DnsCharSetUnicode) dst->wDataLength +=
-            (wcslen( dst->Data.MINFO.pNameMailbox ) + 1) * sizeof(WCHAR) +
-            (wcslen( dst->Data.MINFO.pNameErrorsMailbox ) + 1) * sizeof(WCHAR);
+    case DNS_TYPE_AAAA:
+        sz = sizeof(src->Data.AAAA);
         break;
-    }
-    case DNS_TYPE_AFSDB:
-    case DNS_TYPE_RT:
-    case DNS_TYPE_MX:
-    {
-        dst->Data.MX.pNameExchange = strdupX( src->Data.MX.pNameExchange, in, out );
-        if (!dst->Data.MX.pNameExchange) goto error;
-
-        dst->wDataLength = sizeof(dst->Data.MX);
-        if (out == DnsCharSetUnicode) dst->wDataLength +=
-            (wcslen( dst->Data.MX.pNameExchange ) + 1) * sizeof(WCHAR);
-        break;
-    }
-    case DNS_TYPE_NXT:
-    {
-        dst->Data.NXT.pNameNext = strdupX( src->Data.NXT.pNameNext, in, out );
-        if (!dst->Data.NXT.pNameNext) goto error;
-
-        dst->wDataLength = sizeof(dst->Data.NXT);
-        if (out == DnsCharSetUnicode) dst->wDataLength +=
-            (wcslen( dst->Data.NXT.pNameNext ) + 1) * sizeof(WCHAR);
-        break;
-    }
     case DNS_TYPE_CNAME:
+    case DNS_TYPE_DNAME:
     case DNS_TYPE_MB:
     case DNS_TYPE_MD:
     case DNS_TYPE_MF:
@@ -585,54 +563,351 @@ PDNS_RECORD WINAPI DnsRecordCopyEx( PDNS_RECORD src, DNS_CHARSET in, DNS_CHARSET
     case DNS_TYPE_MR:
     case DNS_TYPE_NS:
     case DNS_TYPE_PTR:
-    {
-        dst->Data.PTR.pNameHost = strdupX( src->Data.PTR.pNameHost, in, out );
-        if (!dst->Data.PTR.pNameHost) goto error;
-
-        dst->wDataLength = sizeof(dst->Data.PTR);
-        if (out == DnsCharSetUnicode) dst->wDataLength +=
-            (wcslen( dst->Data.PTR.pNameHost ) + 1) * sizeof(WCHAR);
+        sz = sizeof(src->Data.PTR);
         break;
-    }
-    case DNS_TYPE_SIG:
-    {
-        dst->Data.SIG.pNameSigner = strdupX( src->Data.SIG.pNameSigner, in, out );
-        if (!dst->Data.SIG.pNameSigner) goto error;
-
-        dst->wDataLength = sizeof(dst->Data.SIG);
-        if (out == DnsCharSetUnicode) dst->wDataLength +=
-            (wcslen( dst->Data.SIG.pNameSigner ) + 1) * sizeof(WCHAR);
-        break;
-    }
     case DNS_TYPE_SOA:
+        sz = sizeof(src->Data.SOA);
+        break;
+    case DNS_TYPE_MINFO:
+    case DNS_TYPE_RP:
+        sz = sizeof(src->Data.MINFO);
+        break;
+    case DNS_TYPE_AFSDB:
+    case DNS_TYPE_RT:
+    case DNS_TYPE_MX:
+        sz = sizeof(src->Data.MX);
+        break;
+    case DNS_TYPE_HINFO:
+    case DNS_TYPE_ISDN:
+    case DNS_TYPE_TEXT:
+    case DNS_TYPE_X25:
+        if (src->Data.TXT.dwStringCount >
+            (0xffff - offsetof( DNS_TXT_DATAW, pStringArray[0] )) / sizeof(src->Data.TXT.pStringArray[0]))
+            return FALSE;
+        sz = offsetof( DNS_TXT_DATAW, pStringArray[0] ) +
+             (size_t)src->Data.TXT.dwStringCount * sizeof(src->Data.TXT.pStringArray[0]);
+        break;
+    case DNS_TYPE_NULL:
+        if (src->Data.Null.dwByteCount > 0xffff - offsetof( DNS_NULL_DATA, Data[0] ))
+            return FALSE;
+        sz = offsetof( DNS_NULL_DATA, Data[0] ) + (size_t)src->Data.Null.dwByteCount;
+        break;
+    case DNS_TYPE_OPT:
+        if (src->Data.OPT.wDataLength > 0xffff - offsetof( DNS_OPT_DATA, Data[0] ))
+            return FALSE;
+        sz = offsetof( DNS_OPT_DATA, Data[0] ) + (size_t)src->Data.OPT.wDataLength;
+        break;
+    case DNS_TYPE_WKS:
+        sz = src->wDataLength >= offsetof( DNS_WKS_DATA, BitMask ) ? src->wDataLength : sizeof(src->Data.WKS);
+        break;
+    case DNS_TYPE_KEY:
+    case DNS_TYPE_DNSKEY:
+        if (src->Data.KEY.wKeyLength > 0xffff - offsetof( DNS_KEY_DATA, Key[0] ))
+            return FALSE;
+        sz = offsetof( DNS_KEY_DATA, Key[0] ) + (size_t)src->Data.KEY.wKeyLength;
+        break;
+    case DNS_TYPE_DS:
+        if (src->Data.DS.wDigestLength > 0xffff - offsetof( DNS_DS_DATA, Digest[0] ))
+            return FALSE;
+        sz = offsetof( DNS_DS_DATA, Digest[0] ) + (size_t)src->Data.DS.wDigestLength;
+        break;
+    case DNS_TYPE_SIG:
+    case DNS_TYPE_RRSIG:
+        if (src->Data.SIG.wSignatureLength > 0xffff - offsetof( DNS_SIG_DATAW, Signature[0] ))
+            return FALSE;
+        sz = offsetof( DNS_SIG_DATAW, Signature[0] ) + (size_t)src->Data.SIG.wSignatureLength;
+        break;
+    case DNS_TYPE_NSEC:
+        if (src->Data.NSEC.wTypeBitMapsLength > 0xffff - offsetof( DNS_NSEC_DATAW, TypeBitMaps[0] ))
+            return FALSE;
+        sz = offsetof( DNS_NSEC_DATAW, TypeBitMaps[0] ) + (size_t)src->Data.NSEC.wTypeBitMapsLength;
+        break;
+    case DNS_TYPE_NSEC3:
     {
-        dst->Data.SOA.pNamePrimaryServer = strdupX( src->Data.SOA.pNamePrimaryServer, in, out );
-        if (!dst->Data.SOA.pNamePrimaryServer) goto error;
+        size_t total = (size_t)src->Data.NSEC3.bSaltLength +
+                       (size_t)src->Data.NSEC3.bHashLength +
+                       (size_t)src->Data.NSEC3.wTypeBitMapsLength;
+        if (total > 0xffff - offsetof( DNS_NSEC3_DATA, chData[0] ))
+            return FALSE;
+        sz = offsetof( DNS_NSEC3_DATA, chData[0] ) + total;
+        break;
+    }
+    case DNS_TYPE_NSEC3PARAM:
+        sz = offsetof( DNS_NSEC3PARAM_DATA, pbSalt[0] ) + (size_t)src->Data.NSEC3PARAM.bSaltLength;
+        break;
+    case DNS_TYPE_DHCID:
+        if (src->Data.DHCID.dwByteCount > 0xffff - offsetof( DNS_DHCID_DATA, DHCID[0] ))
+            return FALSE;
+        sz = offsetof( DNS_DHCID_DATA, DHCID[0] ) + (size_t)src->Data.DHCID.dwByteCount;
+        break;
+    case DNS_TYPE_TLSA:
+        if (src->Data.TLSA.bCertificateAssociationDataLength >
+            0xffff - offsetof( DNS_TLSA_DATA, bCertificateAssociationData[0] ))
+            return FALSE;
+        sz = offsetof( DNS_TLSA_DATA, bCertificateAssociationData[0] ) +
+             (size_t)src->Data.TLSA.bCertificateAssociationDataLength;
+        break;
+    case DNS_TYPE_ATMA:
+        sz = sizeof(src->Data.ATMA);
+        break;
+    case DNS_TYPE_LOC:
+        sz = sizeof(DNS_LOC_DATA);
+        break;
+    case DNS_TYPE_NXT:
+        sz = src->wDataLength >= sizeof(src->Data.NXT) ? src->wDataLength : sizeof(src->Data.NXT);
+        break;
+    case DNS_TYPE_SRV:
+        sz = sizeof(src->Data.SRV);
+        break;
+    case DNS_TYPE_NAPTR:
+        sz = sizeof(src->Data.NAPTR);
+        break;
+    case DNS_TYPE_WINS:
+        if (src->Data.WINS.cWinsServerCount >
+            (0xffff - offsetof( DNS_WINS_DATA, WinsServers[0] )) / sizeof(src->Data.WINS.WinsServers[0]))
+            return FALSE;
+        sz = offsetof( DNS_WINS_DATA, WinsServers[0] ) +
+             (size_t)src->Data.WINS.cWinsServerCount * sizeof(src->Data.WINS.WinsServers[0]);
+        break;
+    case DNS_TYPE_WINSR:
+        sz = sizeof(src->Data.WINSR);
+        break;
+    case DNS_TYPE_TKEY:
+        sz = sizeof(src->Data.TKEY);
+        break;
+    case DNS_TYPE_TSIG:
+        sz = sizeof(src->Data.TSIG);
+        break;
+    default:
+        sz = src->wDataLength;
+        break;
+    }
 
-        dst->Data.SOA.pNameAdministrator = strdupX( src->Data.SOA.pNameAdministrator, in, out );
-        if (!dst->Data.SOA.pNameAdministrator)
+    if (sz > 0xffff) return FALSE;
+    *out_size = sz;
+    return TRUE;
+}
+
+/******************************************************************************
+ * DnsRecordCopyEx                         [DNSAPI.@]
+ *
+ */
+DNS_RECORD * WINAPI DnsRecordCopyEx( DNS_RECORD *src, DNS_CHARSET in, DNS_CHARSET out )
+{
+    DNS_RECORD *dst;
+    unsigned int i;
+    size_t data_size, size;
+    BOOL ok = TRUE;
+
+    TRACE( "(%p,%d,%d)\n", src, in, out );
+
+    if (!src) return NULL;
+
+    if (src->Flags.S.CharSet != DnsCharSetUnknown)
+        in = src->Flags.S.CharSet;
+    if (in == DnsCharSetUnknown) return NULL;
+    if (out == DnsCharSetUnknown) out = in;
+    if (in > DnsCharSetAnsi || out > DnsCharSetAnsi) return NULL;
+
+    if (!get_copy_data_size( src, &data_size )) return NULL;
+    size = FIELD_OFFSET( DNS_RECORD, Data ) + data_size;
+    if (!(dst = calloc( 1, size ))) return NULL;
+
+    memcpy( dst, src, FIELD_OFFSET( DNS_RECORD, Data ) );
+    dst->pNext = NULL;
+    dst->wDataLength = (WORD)data_size;
+    dst->Flags.S.CharSet = out;
+    dst->Flags.DW &= ~0x3000;
+
+    if (src->pName)
+    {
+        dst->pName = strdupX( src->pName, in, out );
+        if (!dst->pName) goto error;
+        dst->Flags.DW |= 0x2000;
+    }
+    else dst->pName = NULL;
+
+    switch (src->wType)
+    {
+    case DNS_TYPE_HINFO:
+    case DNS_TYPE_ISDN:
+    case DNS_TYPE_TEXT:
+    case DNS_TYPE_X25:
+        dst->Data.TXT.dwStringCount = src->Data.TXT.dwStringCount;
+        dst->Flags.DW |= 0x1000;
+        for (i = 0; i < src->Data.TXT.dwStringCount; i++)
         {
-            free( dst->Data.SOA.pNamePrimaryServer );
+            dst->Data.TXT.pStringArray[i] = strdupX_opt( src->Data.TXT.pStringArray[i], in, out, &ok );
+            if (!ok)
+            {
+                while (i > 0) free( dst->Data.TXT.pStringArray[--i] );
+                goto error;
+            }
+        }
+        break;
+
+    case DNS_TYPE_MINFO:
+    case DNS_TYPE_RP:
+        dst->Flags.DW |= 0x1000;
+        dst->Data.MINFO.pNameMailbox = strdupX_opt( src->Data.MINFO.pNameMailbox, in, out, &ok );
+        dst->Data.MINFO.pNameErrorsMailbox = strdupX_opt( src->Data.MINFO.pNameErrorsMailbox, in, out, &ok );
+        if (!ok)
+        {
+            free( dst->Data.MINFO.pNameMailbox );
+            free( dst->Data.MINFO.pNameErrorsMailbox );
             goto error;
         }
-
-        dst->wDataLength = sizeof(dst->Data.SOA);
-        if (out == DnsCharSetUnicode) dst->wDataLength +=
-            (wcslen( dst->Data.SOA.pNamePrimaryServer ) + 1) * sizeof(WCHAR) +
-            (wcslen( dst->Data.SOA.pNameAdministrator ) + 1) * sizeof(WCHAR);
         break;
-    }
+
+    case DNS_TYPE_AFSDB:
+    case DNS_TYPE_RT:
+    case DNS_TYPE_MX:
+        dst->Flags.DW |= 0x1000;
+        dst->Data.MX.wPreference = src->Data.MX.wPreference;
+        dst->Data.MX.Pad = src->Data.MX.Pad;
+        dst->Data.MX.pNameExchange = strdupX_opt( src->Data.MX.pNameExchange, in, out, &ok );
+        if (!ok) goto error;
+        break;
+
+    case DNS_TYPE_NXT:
+        dst->Flags.DW |= 0x1000;
+        memcpy( &dst->Data.NXT, &src->Data.NXT, data_size );
+        dst->Data.NXT.pNameNext = strdupX_opt( src->Data.NXT.pNameNext, in, out, &ok );
+        if (!ok) goto error;
+        break;
+
+    case DNS_TYPE_CNAME:
+    case DNS_TYPE_DNAME:
+    case DNS_TYPE_MB:
+    case DNS_TYPE_MD:
+    case DNS_TYPE_MF:
+    case DNS_TYPE_MG:
+    case DNS_TYPE_MR:
+    case DNS_TYPE_NS:
+    case DNS_TYPE_PTR:
+        dst->Flags.DW |= 0x1000;
+        dst->Data.PTR.pNameHost = strdupX_opt( src->Data.PTR.pNameHost, in, out, &ok );
+        if (!ok) goto error;
+        break;
+
+    case DNS_TYPE_SIG:
+    case DNS_TYPE_RRSIG:
+        dst->Flags.DW |= 0x1000;
+        memcpy( &dst->Data.SIG, &src->Data.SIG, data_size );
+        dst->Data.SIG.pNameSigner = strdupX_opt( src->Data.SIG.pNameSigner, in, out, &ok );
+        if (!ok) goto error;
+        break;
+
+    case DNS_TYPE_NSEC:
+        dst->Flags.DW |= 0x1000;
+        memcpy( &dst->Data.NSEC, &src->Data.NSEC, data_size );
+        dst->Data.NSEC.pNextDomainName = strdupX_opt( src->Data.NSEC.pNextDomainName, in, out, &ok );
+        if (!ok) goto error;
+        break;
+
+    case DNS_TYPE_SOA:
+        dst->Flags.DW |= 0x1000;
+        dst->Data.SOA = src->Data.SOA;
+        dst->Data.SOA.pNamePrimaryServer = strdupX_opt( src->Data.SOA.pNamePrimaryServer, in, out, &ok );
+        dst->Data.SOA.pNameAdministrator = strdupX_opt( src->Data.SOA.pNameAdministrator, in, out, &ok );
+        if (!ok)
+        {
+            free( dst->Data.SOA.pNamePrimaryServer );
+            free( dst->Data.SOA.pNameAdministrator );
+            goto error;
+        }
+        break;
+
     case DNS_TYPE_SRV:
-    {
-        dst->Data.SRV.pNameTarget = strdupX( src->Data.SRV.pNameTarget, in, out );
-        if (!dst->Data.SRV.pNameTarget) goto error;
-
-        dst->wDataLength = sizeof(dst->Data.SRV);
-        if (out == DnsCharSetUnicode) dst->wDataLength +=
-            (wcslen( dst->Data.SRV.pNameTarget ) + 1) * sizeof(WCHAR);
+        dst->Flags.DW |= 0x1000;
+        dst->Data.SRV = src->Data.SRV;
+        dst->Data.SRV.pNameTarget = strdupX_opt( src->Data.SRV.pNameTarget, in, out, &ok );
+        if (!ok) goto error;
         break;
-    }
+
+    case DNS_TYPE_NAPTR:
+        dst->Flags.DW |= 0x1000;
+        dst->Data.NAPTR.wOrder = src->Data.NAPTR.wOrder;
+        dst->Data.NAPTR.wPreference = src->Data.NAPTR.wPreference;
+        dst->Data.NAPTR.pFlags = strdupX_opt( src->Data.NAPTR.pFlags, in, out, &ok );
+        dst->Data.NAPTR.pService = strdupX_opt( src->Data.NAPTR.pService, in, out, &ok );
+        dst->Data.NAPTR.pRegularExpression = strdupX_opt( src->Data.NAPTR.pRegularExpression, in, out, &ok );
+        dst->Data.NAPTR.pReplacement = strdupX_opt( src->Data.NAPTR.pReplacement, in, out, &ok );
+        if (!ok)
+        {
+            free( dst->Data.NAPTR.pFlags );
+            free( dst->Data.NAPTR.pService );
+            free( dst->Data.NAPTR.pRegularExpression );
+            free( dst->Data.NAPTR.pReplacement );
+            goto error;
+        }
+        break;
+
+    case DNS_TYPE_WINSR:
+        dst->Flags.DW |= 0x1000;
+        dst->Data.WINSR = src->Data.WINSR;
+        dst->Data.WINSR.pNameResultDomain = strdupX_opt( src->Data.WINSR.pNameResultDomain, in, out, &ok );
+        if (!ok) goto error;
+        break;
+
+    case DNS_TYPE_TKEY:
+        dst->Flags.DW |= 0x1000;
+        dst->Data.TKEY = src->Data.TKEY;
+        dst->Data.TKEY.pNameAlgorithm = NULL;
+        dst->Data.TKEY.pAlgorithmPacket = NULL;
+        dst->Data.TKEY.pKey = NULL;
+        dst->Data.TKEY.pOtherData = NULL;
+        dst->Data.TKEY.bPacketPointers = FALSE;
+        dst->Data.TKEY.pNameAlgorithm = strdupX_opt( src->Data.TKEY.pNameAlgorithm, in, out, &ok );
+        if (src->Data.TKEY.pKey && src->Data.TKEY.wKeyLength)
+        {
+            if (!(dst->Data.TKEY.pKey = malloc( src->Data.TKEY.wKeyLength ))) ok = FALSE;
+            else memcpy( dst->Data.TKEY.pKey, src->Data.TKEY.pKey, src->Data.TKEY.wKeyLength );
+        }
+        if (src->Data.TKEY.pOtherData && src->Data.TKEY.wOtherLength)
+        {
+            if (!(dst->Data.TKEY.pOtherData = malloc( src->Data.TKEY.wOtherLength ))) ok = FALSE;
+            else memcpy( dst->Data.TKEY.pOtherData, src->Data.TKEY.pOtherData, src->Data.TKEY.wOtherLength );
+        }
+        if (!ok)
+        {
+            free( dst->Data.TKEY.pNameAlgorithm );
+            free( dst->Data.TKEY.pKey );
+            free( dst->Data.TKEY.pOtherData );
+            goto error;
+        }
+        break;
+
+    case DNS_TYPE_TSIG:
+        dst->Flags.DW |= 0x1000;
+        dst->Data.TSIG = src->Data.TSIG;
+        dst->Data.TSIG.pNameAlgorithm = NULL;
+        dst->Data.TSIG.pAlgorithmPacket = NULL;
+        dst->Data.TSIG.pSignature = NULL;
+        dst->Data.TSIG.pOtherData = NULL;
+        dst->Data.TSIG.bPacketPointers = FALSE;
+        dst->Data.TSIG.pNameAlgorithm = strdupX_opt( src->Data.TSIG.pNameAlgorithm, in, out, &ok );
+        if (src->Data.TSIG.pSignature && src->Data.TSIG.wSigLength)
+        {
+            if (!(dst->Data.TSIG.pSignature = malloc( src->Data.TSIG.wSigLength ))) ok = FALSE;
+            else memcpy( dst->Data.TSIG.pSignature, src->Data.TSIG.pSignature, src->Data.TSIG.wSigLength );
+        }
+        if (src->Data.TSIG.pOtherData && src->Data.TSIG.wOtherLength)
+        {
+            if (!(dst->Data.TSIG.pOtherData = malloc( src->Data.TSIG.wOtherLength ))) ok = FALSE;
+            else memcpy( dst->Data.TSIG.pOtherData, src->Data.TSIG.pOtherData, src->Data.TSIG.wOtherLength );
+        }
+        if (!ok)
+        {
+            free( dst->Data.TSIG.pNameAlgorithm );
+            free( dst->Data.TSIG.pSignature );
+            free( dst->Data.TSIG.pOtherData );
+            goto error;
+        }
+        break;
+
     default:
+        if (data_size) memcpy( &dst->Data, &src->Data, data_size );
         break;
     }
     return dst;
@@ -643,11 +918,22 @@ error:
     return NULL;
 }
 
+struct dns_parsed_message_fields
+{
+    void       *pName;
+    DNS_RECORD *pAnswerRecords;
+    DNS_RECORD *pAuthorityRecords;
+    DNS_RECORD *pAdditionalRecords;
+    DNS_RECORD *pQuestionRecords;
+    DNS_RECORD *pOptRecords;
+    void       *reserved[3];
+};
+
 /******************************************************************************
  * DnsRecordListFree                       [DNSAPI.@]
  *
  */
-VOID WINAPI DnsRecordListFree( PDNS_RECORD list, DNS_FREE_TYPE type )
+void WINAPI DnsRecordListFree( DNS_RECORD *list, DNS_FREE_TYPE type )
 {
     DNS_RECORD *r, *next;
     unsigned int i;
@@ -659,7 +945,6 @@ VOID WINAPI DnsRecordListFree( PDNS_RECORD list, DNS_FREE_TYPE type )
     switch (type)
     {
     case DnsFreeRecordList:
-    {
         for (r = list; (list = r); r = next)
         {
             free( r->pName );
@@ -672,7 +957,6 @@ VOID WINAPI DnsRecordListFree( PDNS_RECORD list, DNS_FREE_TYPE type )
             case DNS_TYPE_X25:
                 for (i = 0; i < r->Data.TXT.dwStringCount; i++)
                     free( r->Data.TXT.pStringArray[i] );
-
                 break;
 
             case DNS_TYPE_MINFO:
@@ -692,6 +976,7 @@ VOID WINAPI DnsRecordListFree( PDNS_RECORD list, DNS_FREE_TYPE type )
                 break;
 
             case DNS_TYPE_CNAME:
+            case DNS_TYPE_DNAME:
             case DNS_TYPE_MB:
             case DNS_TYPE_MD:
             case DNS_TYPE_MF:
@@ -703,7 +988,12 @@ VOID WINAPI DnsRecordListFree( PDNS_RECORD list, DNS_FREE_TYPE type )
                 break;
 
             case DNS_TYPE_SIG:
+            case DNS_TYPE_RRSIG:
                 free( r->Data.SIG.pNameSigner );
+                break;
+
+            case DNS_TYPE_NSEC:
+                free( r->Data.NSEC.pNextDomainName );
                 break;
 
             case DNS_TYPE_SOA:
@@ -714,19 +1004,60 @@ VOID WINAPI DnsRecordListFree( PDNS_RECORD list, DNS_FREE_TYPE type )
             case DNS_TYPE_SRV:
                 free( r->Data.SRV.pNameTarget );
                 break;
-            }
 
+            case DNS_TYPE_NAPTR:
+                free( r->Data.NAPTR.pFlags );
+                free( r->Data.NAPTR.pService );
+                free( r->Data.NAPTR.pRegularExpression );
+                free( r->Data.NAPTR.pReplacement );
+                break;
+
+            case DNS_TYPE_WINSR:
+                free( r->Data.WINSR.pNameResultDomain );
+                break;
+
+            case DNS_TYPE_TKEY:
+                if (!r->Data.TKEY.bPacketPointers)
+                {
+                    free( r->Data.TKEY.pNameAlgorithm );
+                    free( r->Data.TKEY.pAlgorithmPacket );
+                    free( r->Data.TKEY.pKey );
+                    free( r->Data.TKEY.pOtherData );
+                }
+                break;
+
+            case DNS_TYPE_TSIG:
+                if (!r->Data.TSIG.bPacketPointers)
+                {
+                    free( r->Data.TSIG.pNameAlgorithm );
+                    free( r->Data.TSIG.pAlgorithmPacket );
+                    free( r->Data.TSIG.pSignature );
+                    free( r->Data.TSIG.pOtherData );
+                }
+                break;
+            }
             next = r->pNext;
             free( r );
         }
         break;
-    }
+
     case DnsFreeFlat:
+        free( list );
+        break;
+
     case DnsFreeParsedMessageFields:
     {
-        FIXME( "unhandled free type: %d\n", type );
+        struct dns_parsed_message_fields *fields = (struct dns_parsed_message_fields *)list;
+        free( fields->pName );
+        DnsRecordListFree( fields->pAnswerRecords, DnsFreeRecordList );
+        DnsRecordListFree( fields->pAuthorityRecords, DnsFreeRecordList );
+        DnsRecordListFree( fields->pAdditionalRecords, DnsFreeRecordList );
+        DnsRecordListFree( fields->pQuestionRecords, DnsFreeRecordList );
+        DnsRecordListFree( fields->pOptRecords, DnsFreeRecordList );
+        memset( fields, 0, sizeof(*fields) );
         break;
     }
+
     default:
         WARN( "unknown free type: %d\n", type );
         break;
@@ -737,8 +1068,9 @@ VOID WINAPI DnsRecordListFree( PDNS_RECORD list, DNS_FREE_TYPE type )
  * DnsFree                     [DNSAPI.@]
  *
  */
-void WINAPI DnsFree( PVOID data, DNS_FREE_TYPE type )
+void WINAPI DnsFree( void *data, DNS_FREE_TYPE type )
 {
+    TRACE( "(%p,%d)\n", data, type );
     DnsRecordListFree( data, type );
 }
 
@@ -746,8 +1078,7 @@ void WINAPI DnsFree( PVOID data, DNS_FREE_TYPE type )
  * DnsRecordSetCompare                     [DNSAPI.@]
  *
  */
-BOOL WINAPI DnsRecordSetCompare( PDNS_RECORD set1, PDNS_RECORD set2,
-                                 PDNS_RECORD *diff1, PDNS_RECORD *diff2 )
+BOOL WINAPI DnsRecordSetCompare( DNS_RECORD *set1, DNS_RECORD *set2, DNS_RECORD **diff1, DNS_RECORD **diff2 )
 {
     BOOL ret = TRUE;
     DNS_RECORD *r, *t, *u;
@@ -831,7 +1162,7 @@ error:
  * DnsRecordSetCopyEx                      [DNSAPI.@]
  *
  */
-PDNS_RECORD WINAPI DnsRecordSetCopyEx( PDNS_RECORD src_set, DNS_CHARSET in, DNS_CHARSET out )
+DNS_RECORD * WINAPI DnsRecordSetCopyEx( DNS_RECORD *src_set, DNS_CHARSET in, DNS_CHARSET out )
 {
     DNS_RRSET dst_set;
     DNS_RECORD *src, *dst;
@@ -860,7 +1191,7 @@ PDNS_RECORD WINAPI DnsRecordSetCopyEx( PDNS_RECORD src_set, DNS_CHARSET in, DNS_
  * DnsRecordSetDetach                      [DNSAPI.@]
  *
  */
-PDNS_RECORD WINAPI DnsRecordSetDetach( PDNS_RECORD set )
+DNS_RECORD * WINAPI DnsRecordSetDetach( DNS_RECORD *set )
 {
     DNS_RECORD *r, *s;
 
@@ -1211,4 +1542,294 @@ DNS_STATUS WINAPI DnsExtractRecordsFromMessage_W( DNS_MESSAGE_BUFFER *buffer, WO
     else DnsRecordListFree( rrset.pFirstRR, DnsFreeRecordList );
 
     return ret;
+}
+
+/******************************************************************************
+ * DnsStatusString                         [DNSAPI.@]
+ *
+ */
+DEFINE_FASTCALL1_WRAPPER( DnsStatusString )
+const char * FASTCALL DnsStatusString( DNS_STATUS status )
+{
+    TRACE( "(%ld)\n", status );
+
+    switch (status)
+    {
+    case ERROR_SUCCESS: return "NO_ERROR";
+#define X(x) case (x): return #x;
+    X(DNS_ERROR_RCODE_FORMAT_ERROR)
+    X(DNS_ERROR_RCODE_SERVER_FAILURE)
+    X(DNS_ERROR_RCODE_NAME_ERROR)
+    X(DNS_ERROR_RCODE_NOT_IMPLEMENTED)
+    X(DNS_ERROR_RCODE_REFUSED)
+    X(DNS_ERROR_RCODE_YXDOMAIN)
+    X(DNS_ERROR_RCODE_YXRRSET)
+    X(DNS_ERROR_RCODE_NXRRSET)
+    X(DNS_ERROR_RCODE_NOTAUTH)
+    X(DNS_ERROR_RCODE_NOTZONE)
+    X(DNS_ERROR_RCODE_BADSIG)
+    X(DNS_ERROR_RCODE_BADKEY)
+    X(DNS_ERROR_RCODE_BADTIME)
+    X(DNS_INFO_NO_RECORDS)
+    X(DNS_ERROR_BAD_PACKET)
+    X(DNS_ERROR_NO_PACKET)
+    X(DNS_ERROR_RCODE)
+    X(DNS_ERROR_UNSECURE_PACKET)
+    X(DNS_REQUEST_PENDING)
+    X(DNS_ERROR_INVALID_TYPE)
+    X(DNS_ERROR_INVALID_IP_ADDRESS)
+    X(DNS_ERROR_INVALID_PROPERTY)
+    X(DNS_ERROR_TRY_AGAIN_LATER)
+    X(DNS_ERROR_NOT_UNIQUE)
+    X(DNS_ERROR_NON_RFC_NAME)
+    X(DNS_STATUS_FQDN)
+    X(DNS_STATUS_DOTTED_NAME)
+    X(DNS_STATUS_SINGLE_PART_NAME)
+    X(DNS_ERROR_INVALID_NAME_CHAR)
+    X(DNS_ERROR_NUMERIC_NAME)
+    X(DNS_ERROR_NOT_ALLOWED_ON_ROOT_SERVER)
+    X(DNS_ERROR_NOT_ALLOWED_UNDER_DELEGATION)
+    X(DNS_ERROR_CANNOT_FIND_ROOT_HINTS)
+    X(DNS_ERROR_INCONSISTENT_ROOT_HINTS)
+    X(DNS_ERROR_ZONE_DOES_NOT_EXIST)
+    X(DNS_ERROR_NO_ZONE_INFO)
+    X(DNS_ERROR_INVALID_ZONE_OPERATION)
+    X(DNS_ERROR_ZONE_CONFIGURATION_ERROR)
+    X(DNS_ERROR_ZONE_HAS_NO_SOA_RECORD)
+    X(DNS_ERROR_ZONE_HAS_NO_NS_RECORDS)
+    X(DNS_ERROR_ZONE_LOCKED)
+    X(DNS_ERROR_ZONE_CREATION_FAILED)
+    X(DNS_ERROR_ZONE_ALREADY_EXISTS)
+    X(DNS_ERROR_AUTOZONE_ALREADY_EXISTS)
+    X(DNS_ERROR_INVALID_ZONE_TYPE)
+    X(DNS_ERROR_SECONDARY_REQUIRES_MASTER_IP)
+    X(DNS_ERROR_ZONE_NOT_SECONDARY)
+    X(DNS_ERROR_NEED_SECONDARY_ADDRESSES)
+    X(DNS_ERROR_WINS_INIT_FAILED)
+    X(DNS_ERROR_NEED_WINS_SERVERS)
+    X(DNS_ERROR_NBSTAT_INIT_FAILED)
+    X(DNS_ERROR_SOA_DELETE_INVALID)
+    X(DNS_ERROR_FORWARDER_ALREADY_EXISTS)
+    X(DNS_ERROR_ZONE_REQUIRES_MASTER_IP)
+    X(DNS_ERROR_ZONE_IS_SHUTDOWN)
+    X(DNS_ERROR_PRIMARY_REQUIRES_DATAFILE)
+    X(DNS_ERROR_INVALID_DATAFILE_NAME)
+    X(DNS_ERROR_DATAFILE_OPEN_FAILURE)
+    X(DNS_ERROR_FILE_WRITEBACK_FAILED)
+    X(DNS_ERROR_DATAFILE_PARSING)
+    X(DNS_ERROR_RECORD_DOES_NOT_EXIST)
+    X(DNS_ERROR_RECORD_FORMAT)
+    X(DNS_ERROR_NODE_CREATION_FAILED)
+    X(DNS_ERROR_UNKNOWN_RECORD_TYPE)
+    X(DNS_ERROR_RECORD_TIMED_OUT)
+    X(DNS_ERROR_NAME_NOT_IN_ZONE)
+    X(DNS_ERROR_CNAME_LOOP)
+    X(DNS_ERROR_NODE_IS_CNAME)
+    X(DNS_ERROR_CNAME_COLLISION)
+    X(DNS_ERROR_RECORD_ONLY_AT_ZONE_ROOT)
+    X(DNS_ERROR_RECORD_ALREADY_EXISTS)
+    X(DNS_ERROR_SECONDARY_DATA)
+    X(DNS_ERROR_NO_CREATE_CACHE_DATA)
+    X(DNS_ERROR_NAME_DOES_NOT_EXIST)
+    X(DNS_WARNING_PTR_CREATE_FAILED)
+    X(DNS_WARNING_DOMAIN_UNDELETED)
+    X(DNS_ERROR_DS_UNAVAILABLE)
+    X(DNS_ERROR_DS_ZONE_ALREADY_EXISTS)
+    X(DNS_ERROR_NO_BOOTFILE_IF_DS_ZONE)
+    X(DNS_INFO_AXFR_COMPLETE)
+    X(DNS_ERROR_AXFR)
+    X(DNS_INFO_ADDED_LOCAL_WINS)
+    X(DNS_STATUS_CONTINUE_NEEDED)
+    X(DNS_ERROR_NO_TCPIP)
+    X(DNS_ERROR_NO_DNS_SERVERS)
+    X(DNS_ERROR_DP_DOES_NOT_EXIST)
+    X(DNS_ERROR_DP_ALREADY_EXISTS)
+    X(DNS_ERROR_DP_NOT_ENLISTED)
+    X(DNS_ERROR_DP_ALREADY_ENLISTED)
+    X(DNS_ERROR_DP_NOT_AVAILABLE)
+    X(DNS_ERROR_DP_FSMO_ERROR)
+    X(ERROR_FILE_NOT_FOUND)
+    X(ERROR_ACCESS_DENIED)
+    X(ERROR_INVALID_HANDLE)
+    X(ERROR_NOT_ENOUGH_MEMORY)
+    X(ERROR_OUTOFMEMORY)
+    X(ERROR_NOT_SUPPORTED)
+    X(ERROR_INVALID_PARAMETER)
+    X(ERROR_CALL_NOT_IMPLEMENTED)
+    X(ERROR_INSUFFICIENT_BUFFER)
+    X(ERROR_INVALID_NAME)
+    X(ERROR_ALREADY_EXISTS)
+    X(ERROR_MORE_DATA)
+    X(ERROR_OPERATION_ABORTED)
+    X(ERROR_IO_PENDING)
+    X(ERROR_CANCELLED)
+    X(ERROR_TIMEOUT)
+    X(WSAEFAULT)
+    X(WSAEINVAL)
+    X(WSAEWOULDBLOCK)
+    X(WSAEINPROGRESS)
+    X(WSAENOTSOCK)
+    X(WSAEADDRINUSE)
+    X(WSAEADDRNOTAVAIL)
+    X(WSAENETDOWN)
+    X(WSAENETUNREACH)
+    X(WSAECONNABORTED)
+    X(WSAECONNRESET)
+    X(WSAENOBUFS)
+    X(WSAETIMEDOUT)
+    X(WSAECONNREFUSED)
+    X(WSANOTINITIALISED)
+    X(WSAHOST_NOT_FOUND)
+    X(WSATRY_AGAIN)
+    X(WSANO_RECOVERY)
+    X(WSANO_DATA)
+#undef X
+    default: return "UNKNOWN";
+    }
+}
+
+/******************************************************************************
+ * DnsMapRcodeToStatus                     [DNSAPI.@]
+ *
+ * Classic Win7/10 contract (deprecated in Win11 26H2).
+ */
+DEFINE_FASTCALL1_WRAPPER( DnsMapRcodeToStatus )
+DNS_STATUS FASTCALL DnsMapRcodeToStatus( BYTE rcode )
+{
+    TRACE( "(%u)\n", rcode );
+
+    if (rcode == DNS_RCODE_NOERROR) return ERROR_SUCCESS;
+    if (rcode >= DNS_RCODE_FORMERR && rcode <= DNS_RCODE_NOTZONE)
+        return DNS_ERROR_RCODE_FORMAT_ERROR + (rcode - 1);
+    if (rcode >= DNS_RCODE_BADSIG && rcode <= DNS_RCODE_BADTIME)
+        return DNS_ERROR_RCODE_BADSIG + (rcode - DNS_RCODE_BADSIG);
+    return DNS_ERROR_RCODE;
+}
+
+/******************************************************************************
+ * DnsIsStatusRcode                        [DNSAPI.@]
+ *
+ * Classic Win7/10 contract (deprecated in Win11 26H2).
+ */
+DEFINE_FASTCALL1_WRAPPER( DnsIsStatusRcode )
+BOOL FASTCALL DnsIsStatusRcode( DNS_STATUS status )
+{
+    TRACE( "(%ld)\n", status );
+    return (status >= DNS_ERROR_RCODE_FORMAT_ERROR && status <= DNS_ERROR_RCODE_BADTIME);
+}
+
+static const struct
+{
+    WORD        type;
+    const char *name;
+} record_type_table[] =
+{
+    { 0,      "ZERO" },
+    { 1,      "A" },
+    { 2,      "NS" },
+    { 3,      "MD" },
+    { 4,      "MF" },
+    { 5,      "CNAME" },
+    { 6,      "SOA" },
+    { 7,      "MB" },
+    { 8,      "MG" },
+    { 9,      "MR" },
+    { 10,     "NULL" },
+    { 11,     "WKS" },
+    { 12,     "PTR" },
+    { 13,     "HINFO" },
+    { 14,     "MINFO" },
+    { 15,     "MX" },
+    { 16,     "TXT" },
+    { 17,     "RP" },
+    { 18,     "AFSDB" },
+    { 19,     "X25" },
+    { 20,     "ISDN" },
+    { 21,     "RT" },
+    { 22,     "NSAP" },
+    { 23,     "NSAPPTR" },
+    { 24,     "SIG" },
+    { 25,     "KEY" },
+    { 26,     "PX" },
+    { 27,     "GPOS" },
+    { 28,     "AAAA" },
+    { 29,     "LOC" },
+    { 30,     "NXT" },
+    { 31,     "EID" },
+    { 32,     "NIMLOC" },
+    { 33,     "SRV" },
+    { 34,     "ATMA" },
+    { 35,     "NAPTR" },
+    { 36,     "KX" },
+    { 37,     "CERT" },
+    { 38,     "A6" },
+    { 39,     "DNAME" },
+    { 40,     "SINK" },
+    { 41,     "OPT" },
+    { 42,     "42" },
+    { 43,     "DS" },
+    { 44,     "44" },
+    { 45,     "45" },
+    { 46,     "RRSIG" },
+    { 47,     "NSEC" },
+    { 48,     "DNSKEY" },
+    { 49,     "DHCID" },
+    { 50,     "NSEC3" },
+    { 51,     "NSEC3PARAM" },
+    { 52,     "TLSA" },
+    { 100,    "UINFO" },
+    { 101,    "UID" },
+    { 102,    "GID" },
+    { 103,    "UNSPEC" },
+    { 248,    "ADDRS" },
+    { 249,    "TKEY" },
+    { 250,    "TSIG" },
+    { 251,    "IXFR" },
+    { 252,    "AXFR" },
+    { 253,    "MAILB" },
+    { 254,    "MAILA" },
+    { 255,    "ALL" },
+    { 0xff01, "WINS" },
+    { 0xff02, "WINSR" },
+};
+
+/******************************************************************************
+ * DnsRecordStringForType                  [DNSAPI.@]
+ *
+ */
+const char * WINAPI DnsRecordStringForType( WORD type )
+{
+    unsigned int i;
+
+    TRACE( "(%u)\n", type );
+
+    for (i = 0; i < ARRAY_SIZE(record_type_table); i++)
+        if (record_type_table[i].type == type) return record_type_table[i].name;
+    return "UNKNOWN";
+}
+
+/******************************************************************************
+ * DnsRecordTypeForName                    [DNSAPI.@]
+ *
+ * Classic Win7/10 contract (deprecated in Win11 26H2).
+ */
+WORD WINAPI DnsRecordTypeForName( char *name, DWORD len )
+{
+    unsigned int i;
+
+    TRACE( "(%s, %lu)\n", debugstr_a(name), len );
+
+    if (!name) return 0;
+    if (!len) len = strlen( name );
+    if (!len) return 0;
+
+    for (i = 0; i < ARRAY_SIZE(record_type_table); i++)
+    {
+        if (strlen( record_type_table[i].name ) == len &&
+            !strnicmp( name, record_type_table[i].name, len ))
+            return record_type_table[i].type;
+    }
+    if (len == 3 && !strnicmp( name, "ANY", 3 )) return DNS_TYPE_ANY;
+    if (len == 6 && !strnicmp( name, "NBSTAT", 6 )) return DNS_TYPE_WINSR;
+    return 0;
 }
