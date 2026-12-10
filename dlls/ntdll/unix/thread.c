@@ -1406,6 +1406,7 @@ NTSTATUS WINAPI NtCreateThreadEx( HANDLE *handle, ACCESS_MASK access, OBJECT_ATT
     WOW_TEB *wow_teb;
     unsigned int status;
 
+    if (flags & ~0x7f) return STATUS_INVALID_PARAMETER;
     if (flags & ~supported_flags)
         FIXME( "Unsupported flags %#x.\n", flags );
 
@@ -1451,8 +1452,6 @@ NTSTATUS WINAPI NtCreateThreadEx( HANDLE *handle, ACCESS_MASK access, OBJECT_ATT
         return STATUS_TOO_MANY_OPENED_FILES;
     }
     wine_server_send_fd( request_pipe[0] );
-
-    if (!access) access = THREAD_ALL_ACCESS;
 
     SERVER_START_REQ( new_thread )
     {
@@ -1614,11 +1613,11 @@ NTSTATUS send_debug_event( EXCEPTION_RECORD *rec, CONTEXT *context, BOOL first_c
     DWORD i;
     obj_handle_t handle = 0;
     client_ptr_t params[EXCEPTION_MAXIMUM_PARAMETERS];
+    struct context_data server_contexts[2];
     union select_op select_op;
     sigset_t old_set;
 
-    if (!peb->BeingDebugged) return 0;  /* no debugger present */
-
+    contexts_to_server( server_contexts, context );
     pthread_sigmask( SIG_BLOCK, &server_block_set, &old_set );
 
     for (i = 0; i < min( rec->NumberParameters, EXCEPTION_MAXIMUM_PARAMETERS ); i++)
@@ -1639,12 +1638,9 @@ NTSTATUS send_debug_event( EXCEPTION_RECORD *rec, CONTEXT *context, BOOL first_c
 
     if (handle)
     {
-        struct context_data server_contexts[2];
-
         select_op.wait.op = SELECT_WAIT;
         select_op.wait.handles[0] = handle;
 
-        contexts_to_server( server_contexts, context );
         server_contexts[0].flags |= SERVER_CTX_EXEC_SPACE;
         server_contexts[0].exec_space.space.space = exception ? EXEC_SPACE_EXCEPTION : EXEC_SPACE_SYSCALL;
         server_select( &select_op, offsetof( union select_op, wait.handles[1] ), SELECT_INTERRUPTIBLE,
@@ -1669,22 +1665,41 @@ NTSTATUS send_debug_event( EXCEPTION_RECORD *rec, CONTEXT *context, BOOL first_c
  */
 NTSTATUS WINAPI NtRaiseException( EXCEPTION_RECORD *rec, CONTEXT *context, BOOL first_chance )
 {
-    NTSTATUS status = send_debug_event( rec, context, first_chance, !(is_win64 || is_wow64() || is_old_wow64()) );
+    EXCEPTION_RECORD local_rec;
+    ULONG num_params;
+    NTSTATUS status;
+
+    if (!rec || !context) return STATUS_ACCESS_VIOLATION;
+    if (!virtual_check_buffer_for_read( rec, offsetof( EXCEPTION_RECORD, ExceptionInformation )))
+        return STATUS_ACCESS_VIOLATION;
+    num_params = *(volatile const ULONG *)&rec->NumberParameters;
+    if (num_params > EXCEPTION_MAXIMUM_PARAMETERS) return STATUS_INVALID_PARAMETER;
+    if (!virtual_check_buffer_for_read( rec, offsetof( EXCEPTION_RECORD, ExceptionInformation[num_params] )))
+        return STATUS_ACCESS_VIOLATION;
+    if ((ULONG_PTR)context & (sizeof(void *) == 8 ? 15 : 3)) return STATUS_DATATYPE_MISALIGNMENT;
+    if (!virtual_check_buffer_for_read( context, sizeof(*context) )) return STATUS_ACCESS_VIOLATION;
+
+    memset( &local_rec, 0, sizeof(local_rec) );
+    memcpy( &local_rec, rec, offsetof( EXCEPTION_RECORD, ExceptionInformation[num_params] ));
+    local_rec.NumberParameters = num_params;
+    local_rec.ExceptionCode &= ~0x10000000;
+
+    status = send_debug_event( &local_rec, context, first_chance, !(is_win64 || is_wow64() || is_old_wow64()) );
 
     if (status == DBG_CONTINUE || status == DBG_EXCEPTION_HANDLED)
         return NtContinue( context, FALSE );
 
-    if (first_chance) return call_user_exception_dispatcher( rec, context );
+    if (first_chance) return call_user_exception_dispatcher( &local_rec, context );
 
-    if (rec->ExceptionFlags & EXCEPTION_STACK_INVALID)
+    if (local_rec.ExceptionFlags & EXCEPTION_STACK_INVALID)
         ERR_(seh)("Exception frame is not in stack limits => unable to dispatch exception.\n");
-    else if (rec->ExceptionCode == STATUS_NONCONTINUABLE_EXCEPTION)
+    else if (local_rec.ExceptionCode == STATUS_NONCONTINUABLE_EXCEPTION)
         ERR_(seh)("Process attempted to continue execution after noncontinuable exception.\n");
     else
         ERR_(seh)("Unhandled exception code %x flags %x addr %p\n",
-                  rec->ExceptionCode, rec->ExceptionFlags, rec->ExceptionAddress );
+                  local_rec.ExceptionCode, local_rec.ExceptionFlags, local_rec.ExceptionAddress );
 
-    NtTerminateProcess( NtCurrentProcess(), rec->ExceptionCode );
+    NtTerminateProcess( NtCurrentProcess(), local_rec.ExceptionCode );
     return STATUS_SUCCESS;
 }
 
@@ -1705,66 +1720,41 @@ NTSTATUS WINAPI NtOpenThread( HANDLE *handle, ACCESS_MASK access,
                               const OBJECT_ATTRIBUTES *attr, const CLIENT_ID *id )
 {
     unsigned int ret;
-    HANDLE h = 0;
+    HANDLE h = 0, id_pid, id_tid;
 
     if (!handle) return STATUS_ACCESS_VIOLATION;
+    {
+        volatile HANDLE *vh = handle;
+        *vh = *vh;
+    }
+    if (!attr) return STATUS_ACCESS_VIOLATION;
+    if ((ULONG_PTR)attr & 3) return STATUS_DATATYPE_MISALIGNMENT;
+    if (attr->Length != sizeof(*attr)) return STATUS_INVALID_PARAMETER;
+    if ((attr->ObjectName && id) || (!attr->ObjectName && !id))
+        return STATUS_INVALID_PARAMETER_MIX;
+    if (attr->ObjectName)
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+
+    if (!virtual_check_buffer_for_read( id, sizeof(*id) )) return STATUS_ACCESS_VIOLATION;
+    id_pid = id->UniqueProcess;
+    id_tid = id->UniqueThread;
+
     *handle = 0;
-    if (!id) return STATUS_INVALID_PARAMETER;
+
+    if ((ULONG_PTR)id_tid != (ULONG_PTR)HandleToULong( id_tid ) ||
+        (ULONG_PTR)id_pid != (ULONG_PTR)HandleToULong( id_pid ))
+        return STATUS_INVALID_CID;
 
     SERVER_START_REQ( open_thread )
     {
-        req->tid        = HandleToULong(id->UniqueThread);
+        req->tid        = HandleToULong( id_tid );
+        req->pid        = HandleToULong( id_pid );
         req->access     = access;
-        req->attributes = attr ? attr->Attributes : 0;
+        req->attributes = attr->Attributes;
         ret = wine_server_call( req );
         h = wine_server_ptr_handle( reply->handle );
     }
     SERVER_END_REQ;
-
-    if (!ret && id->UniqueProcess)
-    {
-        HANDLE query_h = h;
-        BOOL close_query = FALSE;
-        DWORD pid = 0;
-        unsigned int qret;
-
-        if (!(access & (THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION)))
-        {
-            SERVER_START_REQ( open_thread )
-            {
-                req->tid        = HandleToULong(id->UniqueThread);
-                req->access     = THREAD_QUERY_LIMITED_INFORMATION;
-                req->attributes = 0;
-                qret = wine_server_call( req );
-                if (!qret)
-                {
-                    query_h = wine_server_ptr_handle( reply->handle );
-                    close_query = TRUE;
-                }
-            }
-            SERVER_END_REQ;
-        }
-        else qret = STATUS_SUCCESS;
-
-        if (!qret)
-        {
-            SERVER_START_REQ( get_thread_info )
-            {
-                req->handle = wine_server_obj_handle( query_h );
-                req->access = THREAD_QUERY_LIMITED_INFORMATION;
-                qret = wine_server_call( req );
-                if (!qret) pid = reply->pid;
-            }
-            SERVER_END_REQ;
-            if (close_query) NtClose( query_h );
-        }
-
-        if (!qret && (ULONG_PTR)id->UniqueProcess != (ULONG_PTR)pid)
-        {
-            NtClose( h );
-            return STATUS_INVALID_CID;
-        }
-    }
 
     if (!ret) *handle = h;
     return ret;
@@ -1779,6 +1769,8 @@ NTSTATUS WINAPI NtSuspendThread( HANDLE handle, ULONG *ret_count )
     BOOL self = FALSE;
     unsigned int ret, count = 0;
     HANDLE wait_handle = NULL;
+
+    if (count) *(volatile ULONG *)count |= 0;
 
     SERVER_START_REQ( suspend_thread )
     {
@@ -1821,9 +1813,12 @@ NTSTATUS WINAPI NtResumeThread( HANDLE handle, ULONG *count )
 {
     unsigned int ret;
 
+    if (count) *(volatile ULONG *)count |= 0;
+
     SERVER_START_REQ( resume_thread )
     {
         req->handle = wine_server_obj_handle( handle );
+        req->alert  = 0;
         if (!(ret = wine_server_call( req )))
         {
             if (count) *count = reply->count;
@@ -1839,8 +1834,21 @@ NTSTATUS WINAPI NtResumeThread( HANDLE handle, ULONG *count )
  */
 NTSTATUS WINAPI NtAlertResumeThread( HANDLE handle, ULONG *count )
 {
-    FIXME( "stub: should alert thread %p\n", handle );
-    return NtResumeThread( handle, count );
+    unsigned int ret;
+
+    if (count) *(volatile ULONG *)count |= 0;
+
+    SERVER_START_REQ( resume_thread )
+    {
+        req->handle = wine_server_obj_handle( handle );
+        req->alert  = 1;
+        if (!(ret = wine_server_call( req )))
+        {
+            if (count) *count = reply->count;
+        }
+    }
+    SERVER_END_REQ;
+    return ret;
 }
 
 
@@ -1849,8 +1857,15 @@ NTSTATUS WINAPI NtAlertResumeThread( HANDLE handle, ULONG *count )
  */
 NTSTATUS WINAPI NtAlertThread( HANDLE handle )
 {
-    FIXME( "stub: %p\n", handle );
-    return STATUS_NOT_IMPLEMENTED;
+    unsigned int ret;
+
+    SERVER_START_REQ( alert_thread )
+    {
+        req->handle = wine_server_obj_handle( handle );
+        ret = wine_server_call( req );
+    }
+    SERVER_END_REQ;
+    return ret;
 }
 
 
@@ -1891,6 +1906,11 @@ NTSTATUS WINAPI NtQueueApcThreadEx2( HANDLE handle, HANDLE reserve_handle, ULONG
 
     TRACE( "%p %p %#x %p %p %p %p.\n", handle, reserve_handle, flags, func, (void *)arg1, (void *)arg2, (void *)arg3 );
 
+    if (flags & ~(QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC | QUEUE_USER_APC_CALLBACK_DATA_CONTEXT))
+        return STATUS_INVALID_PARAMETER;
+    if ((flags & QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC) && reserve_handle)
+        return STATUS_INVALID_PARAMETER;
+
     SERVER_START_REQ( queue_apc )
     {
         req->handle = wine_server_obj_handle( handle );
@@ -1922,8 +1942,11 @@ NTSTATUS WINAPI NtQueueApcThreadEx( HANDLE handle, HANDLE reserve_handle, PNTAPC
 {
     ULONG flags = 0;
 
-    flags = (ULONG_PTR)reserve_handle & (ULONG_PTR)3;
-    reserve_handle = (HANDLE)((ULONG_PTR)reserve_handle & ~(ULONG_PTR)3);
+    if (reserve_handle == (HANDLE)QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC)
+    {
+        flags = QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC;
+        reserve_handle = NULL;
+    }
     return NtQueueApcThreadEx2( handle, reserve_handle, flags, func, arg1, arg2, arg3 );
 }
 
@@ -2219,18 +2242,51 @@ static void set_native_thread_name( HANDLE handle, const UNICODE_STRING *name )
 
 static BOOL is_process_wow64( const CLIENT_ID *id )
 {
+    OBJECT_ATTRIBUTES attr = { sizeof(attr) };
     HANDLE handle;
     ULONG_PTR info;
     BOOL ret = FALSE;
 
     if (id->UniqueProcess == ULongToHandle(GetCurrentProcessId())) return is_old_wow64();
-    if (!NtOpenProcess( &handle, PROCESS_QUERY_LIMITED_INFORMATION, NULL, id ))
+    if (!NtOpenProcess( &handle, PROCESS_QUERY_LIMITED_INFORMATION, &attr, id ))
     {
         if (!NtQueryInformationProcess( handle, ProcessWow64Information, &info, sizeof(info), NULL ))
             ret = !!info;
         NtClose( handle );
     }
     return ret;
+}
+
+static ULONG thread_query_alignment( THREADINFOCLASS class, ULONG length )
+{
+    switch (class)
+    {
+    case ThreadNameInformation:
+        return sizeof(void *);
+    case ThreadPowerThrottlingState:
+        return 4;
+    default:
+        return length > 3 ? 4 : 1;
+    }
+}
+
+static ULONG thread_set_alignment( THREADINFOCLASS class )
+{
+    switch (class)
+    {
+    case ThreadHideFromDebugger:
+    case ThreadEnableAlignmentFaultFixup:
+        return 1;
+    case ThreadImpersonationToken:
+    case ThreadAffinityMask:
+    case ThreadQuerySetWin32StartAddress:
+    case ThreadGroupInformation:
+    case ThreadNameInformation:
+    case ThreadWineNativeThreadName:
+        return sizeof(void *);
+    default:
+        return 4;
+    }
 }
 
 /******************************************************************************
@@ -2243,12 +2299,25 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
 
     TRACE("(%p,%d,%p,%x,%p)\n", handle, class, data, length, ret_len);
 
+    if (length)
+    {
+        ULONG align = thread_query_alignment( class, length );
+        if (!data) return STATUS_ACCESS_VIOLATION;
+        if ((ULONG_PTR)data & (align - 1)) return STATUS_DATATYPE_MISALIGNMENT;
+        if ((ULONG_PTR)data + length < (ULONG_PTR)data || !virtual_check_buffer_for_write( data, length ))
+            return STATUS_ACCESS_VIOLATION;
+    }
+    if (ret_len && !virtual_check_buffer_for_write( ret_len, sizeof(*ret_len) ))
+        return STATUS_ACCESS_VIOLATION;
+
     switch (class)
     {
     case ThreadBasicInformation:
     {
-        THREAD_BASIC_INFORMATION info;
+        THREAD_BASIC_INFORMATION info = { 0 };
         const ULONG_PTR affinity_mask = get_system_affinity_mask();
+
+        if (length != sizeof(info)) return STATUS_INFO_LENGTH_MISMATCH;
 
         SERVER_START_REQ( get_thread_info )
         {
@@ -2274,8 +2343,8 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
                 else
                     info.TebBaseAddress = NULL;
             }
-            if (data) memcpy( data, &info, min( length, sizeof(info) ));
-            if (ret_len) *ret_len = min( length, sizeof(info) );
+            memcpy( data, &info, sizeof(info) );
+            if (ret_len) *ret_len = sizeof(info);
         }
         return status;
     }
@@ -2284,6 +2353,8 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
     {
         const ULONG_PTR affinity_mask = get_system_affinity_mask();
         ULONG_PTR affinity = 0;
+
+        if (length != sizeof(affinity)) return STATUS_INFO_LENGTH_MISMATCH;
 
         SERVER_START_REQ( get_thread_info )
         {
@@ -2294,8 +2365,8 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
         SERVER_END_REQ;
         if (status == STATUS_SUCCESS)
         {
-            if (data) memcpy( data, &affinity, min( length, sizeof(affinity) ));
-            if (ret_len) *ret_len = min( length, sizeof(affinity) );
+            memcpy( data, &affinity, sizeof(affinity) );
+            if (ret_len) *ret_len = sizeof(affinity);
         }
         return status;
     }
@@ -2303,7 +2374,9 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
     case ThreadTimes:
     {
         KERNEL_USER_TIMES kusrt;
-        int unix_pid, unix_tid;
+        int unix_pid = -1, unix_tid = -1;
+
+        if (length != sizeof(kusrt)) return STATUS_INFO_LENGTH_MISMATCH;
 
         SERVER_START_REQ( get_thread_times )
         {
@@ -2335,8 +2408,8 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
                 kusrt.KernelTime.QuadPart = (ULONGLONG)time_buf.tms_stime * 10000000 / clocks_per_sec;
                 kusrt.UserTime.QuadPart = (ULONGLONG)time_buf.tms_utime * 10000000 / clocks_per_sec;
             }
-            if (data) memcpy( data, &kusrt, min( length, sizeof(kusrt) ));
-            if (ret_len) *ret_len = min( length, sizeof(kusrt) );
+            memcpy( data, &kusrt, sizeof(kusrt) );
+            if (ret_len) *ret_len = sizeof(kusrt);
         }
         return status;
     }
@@ -2351,12 +2424,13 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
         if (length != sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
         SERVER_START_REQ( get_thread_info )
         {
-            req->handle = wine_server_obj_handle( handle );
+            /* Windows ignores ThreadHandle and always checks the current thread's process. */
+            req->handle = wine_server_obj_handle( NtCurrentThread() );
             status = wine_server_call( req );
             if (status == STATUS_SUCCESS)
             {
                 ULONG last = !!(reply->flags & GET_THREAD_INFO_FLAG_LAST);
-                if (data) memcpy( data, &last, sizeof(last) );
+                memcpy( data, &last, sizeof(last) );
                 if (ret_len) *ret_len = sizeof(last);
             }
         }
@@ -2366,6 +2440,7 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
 
     case ThreadQuerySetWin32StartAddress:
     {
+        if (length != sizeof(PRTL_THREAD_START_ROUTINE)) return STATUS_INFO_LENGTH_MISMATCH;
         SERVER_START_REQ( get_thread_info )
         {
             req->handle = wine_server_obj_handle( handle );
@@ -2374,8 +2449,8 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
             if (status == STATUS_SUCCESS)
             {
                 PRTL_THREAD_START_ROUTINE entry = wine_server_get_ptr( reply->entry_point );
-                if (data) memcpy( data, &entry, min( length, sizeof(entry) ) );
-                if (ret_len) *ret_len = min( length, sizeof(entry) );
+                memcpy( data, &entry, sizeof(entry) );
+                if (ret_len) *ret_len = sizeof(entry);
             }
         }
         SERVER_END_REQ;
@@ -2383,9 +2458,12 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
     }
 
     case ThreadGroupInformation:
+    case ThreadActualGroupAffinity:
     {
         const ULONG_PTR affinity_mask = get_system_affinity_mask();
         GROUP_AFFINITY affinity;
+
+        if (length != sizeof(affinity)) return STATUS_INFO_LENGTH_MISMATCH;
 
         memset( &affinity, 0, sizeof(affinity) );
         affinity.Group = 0; /* Wine only supports max 64 processors */
@@ -2398,23 +2476,46 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
         SERVER_END_REQ;
         if (status == STATUS_SUCCESS)
         {
-            if (data) memcpy( data, &affinity, min( length, sizeof(affinity) ));
-            if (ret_len) *ret_len = min( length, sizeof(affinity) );
+            memcpy( data, &affinity, sizeof(affinity) );
+            if (ret_len) *ret_len = sizeof(affinity);
         }
         return status;
     }
 
     case ThreadIsIoPending:
-        FIXME( "ThreadIsIoPending info class not supported yet\n" );
-        if (length != sizeof(BOOL)) return STATUS_INFO_LENGTH_MISMATCH;
-        if (!data) return STATUS_ACCESS_DENIED;
-        *(BOOL*)data = FALSE;
-        if (ret_len) *ret_len = sizeof(BOOL);
-        return STATUS_SUCCESS;
+        if (length != sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
+        SERVER_START_REQ( get_thread_info )
+        {
+            req->handle = wine_server_obj_handle( handle );
+            req->access = THREAD_QUERY_INFORMATION;
+            status = wine_server_call( req );
+        }
+        SERVER_END_REQ;
+        if (!status)
+        {
+            *(ULONG *)data = FALSE;
+            if (ret_len) *ret_len = sizeof(ULONG);
+        }
+        return status;
+
+    case ThreadBreakOnTermination:
+        if (length != sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
+        SERVER_START_REQ( get_thread_extended_info )
+        {
+            req->handle = wine_server_obj_handle( handle );
+            req->access = THREAD_QUERY_INFORMATION;
+            if (!(status = wine_server_call( req )))
+            {
+                *(ULONG *)data = reply->break_on_termination;
+                if (ret_len) *ret_len = sizeof(ULONG);
+            }
+        }
+        SERVER_END_REQ;
+        return status;
 
     case ThreadIsTerminated:
     {
-        ULONG terminated;
+        ULONG terminated = 0;
 
         if (length != sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
         SERVER_START_REQ( get_thread_info )
@@ -2431,14 +2532,75 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
         return status;
     }
 
+    case ThreadIoPriority:
+        if (length != sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
+        SERVER_START_REQ( get_thread_extended_info )
+        {
+            req->handle = wine_server_obj_handle( handle );
+            req->access = THREAD_QUERY_LIMITED_INFORMATION;
+            if (!(status = wine_server_call( req )))
+            {
+                *(ULONG *)data = reply->io_priority;
+                if (ret_len) *ret_len = sizeof(ULONG);
+            }
+        }
+        SERVER_END_REQ;
+        return status;
+
+    case ThreadCycleTime:
+    {
+        THREAD_CYCLE_TIME_INFORMATION *info = data;
+        LARGE_INTEGER kernel_time = {{0}}, user_time = {{0}};
+        int unix_pid = -1, unix_tid = -1;
+
+        if (length != sizeof(*info)) return STATUS_INFO_LENGTH_MISMATCH;
+        SERVER_START_REQ( get_thread_times )
+        {
+            req->handle = wine_server_obj_handle( handle );
+            if (!(status = wine_server_call( req )))
+            {
+                unix_pid = reply->unix_pid;
+                unix_tid = reply->unix_tid;
+            }
+        }
+        SERVER_END_REQ;
+        if (!status)
+        {
+            if (unix_pid != -1 && unix_tid != -1)
+                get_thread_times( unix_pid, unix_tid, &kernel_time, &user_time );
+            info->AccumulatedCycles = (ULONGLONG)(kernel_time.QuadPart + user_time.QuadPart) * 200;
+            info->CurrentCycleCount = 0;
+            if (ret_len) *ret_len = sizeof(*info);
+        }
+        return status;
+    }
+
+    case ThreadPagePriority:
+        if (length != sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
+        SERVER_START_REQ( get_thread_extended_info )
+        {
+            req->handle = wine_server_obj_handle( handle );
+            req->access = THREAD_QUERY_LIMITED_INFORMATION;
+            if (!(status = wine_server_call( req )))
+            {
+                *(ULONG *)data = reply->page_priority;
+                if (ret_len) *ret_len = sizeof(ULONG);
+            }
+        }
+        SERVER_END_REQ;
+        return status;
+
     case ThreadSuspendCount:
         if (length != sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
-        if (!data) return STATUS_ACCESS_VIOLATION;
 
         SERVER_START_REQ( get_thread_info )
         {
             req->handle = wine_server_obj_handle( handle );
-            if (!(status = wine_server_call( req ))) *(ULONG *)data = reply->suspend_count;
+            if (!(status = wine_server_call( req )))
+            {
+                *(ULONG *)data = reply->suspend_count;
+                if (ret_len) *ret_len = sizeof(ULONG);
+            }
         }
         SERVER_END_REQ;
         return status;
@@ -2450,7 +2612,7 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
         WCHAR *ptr;
 
         len = length >= sizeof(*info) ? length - sizeof(*info) : 0;
-        ptr = info ? (WCHAR *)(info + 1) : NULL;
+        ptr = (info && length >= sizeof(*info)) ? (WCHAR *)(info + 1) : NULL;
 
         SERVER_START_REQ( get_thread_info )
         {
@@ -2461,11 +2623,15 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
         }
         SERVER_END_REQ;
 
-        if (!info) status = STATUS_BUFFER_TOO_SMALL;
-        else if (status == STATUS_SUCCESS)
+        if (status == STATUS_SUCCESS)
         {
-            info->ThreadName.Length = info->ThreadName.MaximumLength = desc_len;
-            info->ThreadName.Buffer = ptr;
+            if (length < sizeof(*info) + desc_len)
+                status = STATUS_BUFFER_TOO_SMALL;
+            else
+            {
+                info->ThreadName.Length = info->ThreadName.MaximumLength = desc_len;
+                info->ThreadName.Buffer = ptr;
+            }
         }
 
         if (ret_len && (status == STATUS_SUCCESS || status == STATUS_BUFFER_TOO_SMALL))
@@ -2473,18 +2639,76 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
         return status;
     }
 
+    case ThreadSelectedCpuSets:
+        SERVER_START_REQ( get_thread_info )
+        {
+            req->handle = wine_server_obj_handle( handle );
+            req->access = THREAD_QUERY_LIMITED_INFORMATION;
+            status = wine_server_call( req );
+        }
+        SERVER_END_REQ;
+        if (!status && ret_len) *ret_len = 0;
+        return status;
+
+    case ThreadDynamicCodePolicyInfo:
+        if (length != sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
+        SERVER_START_REQ( get_thread_extended_info )
+        {
+            req->handle = wine_server_obj_handle( handle );
+            req->access = THREAD_QUERY_LIMITED_INFORMATION;
+            if (!(status = wine_server_call( req )))
+            {
+                *(ULONG *)data = reply->dynamic_code_policy;
+                if (ret_len) *ret_len = sizeof(ULONG);
+            }
+        }
+        SERVER_END_REQ;
+        return status;
+
+    case ThreadSubsystemInformation:
+        if (length != sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
+        SERVER_START_REQ( get_thread_info )
+        {
+            req->handle = wine_server_obj_handle( handle );
+            req->access = THREAD_QUERY_LIMITED_INFORMATION;
+            status = wine_server_call( req );
+        }
+        SERVER_END_REQ;
+        if (!status)
+        {
+            *(ULONG *)data = SubsystemInformationTypeWin32;
+            if (ret_len) *ret_len = sizeof(ULONG);
+        }
+        return status;
+
+    case ThreadPowerThrottlingState:
+    {
+        THREAD_POWER_THROTTLING_STATE *state = data;
+
+        if (length != sizeof(*state)) return STATUS_INFO_LENGTH_MISMATCH;
+        SERVER_START_REQ( get_thread_extended_info )
+        {
+            req->handle = wine_server_obj_handle( handle );
+            req->access = THREAD_QUERY_INFORMATION;
+            if (!(status = wine_server_call( req )))
+            {
+                state->Version = 1;
+                state->ControlMask = reply->power_throttling_control;
+                state->StateMask = reply->power_throttling_state;
+                if (ret_len) *ret_len = sizeof(*state);
+            }
+        }
+        SERVER_END_REQ;
+        return status;
+    }
+
     case ThreadWow64Context:
-        return get_thread_wow64_context( handle, data, length );
+        status = get_thread_wow64_context( handle, data, length );
+        if (status == STATUS_SUCCESS && ret_len) *ret_len = length;
+        return status;
 
     case ThreadHideFromDebugger:
-        /* TP Shell Service depends on ThreadHideFromDebugger returning
-         * STATUS_ACCESS_VIOLATION if *ret_len is not writable, before
-         * any other checks. Despite the status, the variable does not
-         * actually seem to be written at that time. */
-        if (ret_len) *(volatile ULONG *)ret_len |= 0;
-
         if (length != sizeof(BOOLEAN)) return STATUS_INFO_LENGTH_MISMATCH;
-        if (!data) return STATUS_ACCESS_VIOLATION;
         SERVER_START_REQ( get_thread_info )
         {
             req->handle = wine_server_obj_handle( handle );
@@ -2506,7 +2730,7 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
             if (status == STATUS_SUCCESS)
             {
                 ULONG disable_boost = !!(reply->flags & GET_THREAD_INFO_FLAG_DISABLE_BOOST);
-                if (data) memcpy( data, &disable_boost, sizeof(disable_boost) );
+                memcpy( data, &disable_boost, sizeof(disable_boost) );
                 if (ret_len) *ret_len = sizeof(disable_boost);
             }
         }
@@ -2518,27 +2742,30 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
     {
         PROCESSOR_NUMBER *number = data;
 
-        FIXME( "ThreadIdealProcessorEx info class - stub\n" );
         if (length != sizeof(*number)) return STATUS_INFO_LENGTH_MISMATCH;
-        memset( number, 0, sizeof(*number) );
-        if (ret_len) *ret_len = sizeof(*number);
-        return STATUS_SUCCESS;
+        SERVER_START_REQ( get_thread_extended_info )
+        {
+            req->handle = wine_server_obj_handle( handle );
+            req->access = THREAD_QUERY_LIMITED_INFORMATION;
+            if (!(status = wine_server_call( req )))
+            {
+                number->Group = 0;
+                number->Number = reply->ideal_processor;
+                number->Reserved = 0;
+                if (ret_len) *ret_len = sizeof(*number);
+            }
+        }
+        SERVER_END_REQ;
+        return status;
     }
 
     case ThreadIdealProcessor:
     case ThreadEnableAlignmentFaultFixup:
         return STATUS_INVALID_INFO_CLASS;
 
-    case ThreadPriority:
-    case ThreadBasePriority:
-    case ThreadImpersonationToken:
-    case ThreadEventPair_Reusable:
-    case ThreadZeroTlsCell:
-    case ThreadPerformanceCount:
-    case ThreadSetTlsArrayAddress:
     default:
         FIXME( "info class %d not supported yet\n", class );
-        return STATUS_NOT_IMPLEMENTED;
+        return STATUS_INVALID_INFO_CLASS;
     }
 }
 
@@ -2553,14 +2780,28 @@ NTSTATUS WINAPI NtSetInformationThread( HANDLE handle, THREADINFOCLASS class,
 
     TRACE("(%p,%d,%p,%x)\n", handle, class, data, length);
 
+    if (length)
+    {
+        ULONG align = thread_set_alignment( class );
+        if (!data) return STATUS_ACCESS_VIOLATION;
+        if ((ULONG_PTR)data & (align - 1)) return STATUS_DATATYPE_MISALIGNMENT;
+        if ((ULONG_PTR)data + length < (ULONG_PTR)data) return STATUS_ACCESS_VIOLATION;
+        if (class == ThreadIdealProcessorEx)
+        {
+            if (!virtual_check_buffer_for_write( (void *)data, length )) return STATUS_ACCESS_VIOLATION;
+        }
+        else if (!virtual_check_buffer_for_read( data, length ))
+        {
+            return STATUS_ACCESS_VIOLATION;
+        }
+    }
+
     switch (class)
     {
     case ThreadZeroTlsCell:
+        if (length != sizeof(DWORD)) return STATUS_INFO_LENGTH_MISMATCH;
         if (handle == GetCurrentThread())
-        {
-            if (length != sizeof(DWORD)) return STATUS_INVALID_PARAMETER;
             return virtual_clear_tls_index( *(const ULONG *)data );
-        }
         FIXME( "ZeroTlsCell not supported on other threads\n" );
         return STATUS_NOT_IMPLEMENTED;
 
@@ -2568,7 +2809,7 @@ NTSTATUS WINAPI NtSetInformationThread( HANDLE handle, THREADINFOCLASS class,
     {
         const HANDLE *token = data;
 
-        if (length != sizeof(HANDLE)) return STATUS_INVALID_PARAMETER;
+        if (length != sizeof(HANDLE)) return STATUS_INFO_LENGTH_MISMATCH;
         TRACE("Setting ThreadImpersonationToken handle to %p\n", *token );
         SERVER_START_REQ( set_thread_info )
         {
@@ -2584,7 +2825,7 @@ NTSTATUS WINAPI NtSetInformationThread( HANDLE handle, THREADINFOCLASS class,
     case ThreadPriority:
     {
         const DWORD *priority = data;
-        if (length != sizeof(DWORD)) return STATUS_INVALID_PARAMETER;
+        if (length != sizeof(DWORD)) return STATUS_INFO_LENGTH_MISMATCH;
         SERVER_START_REQ( set_thread_info )
         {
             req->handle    = wine_server_obj_handle( handle );
@@ -2599,7 +2840,7 @@ NTSTATUS WINAPI NtSetInformationThread( HANDLE handle, THREADINFOCLASS class,
     case ThreadBasePriority:
     {
         const DWORD *base_priority = data;
-        if (length != sizeof(DWORD)) return STATUS_INVALID_PARAMETER;
+        if (length != sizeof(DWORD)) return STATUS_INFO_LENGTH_MISMATCH;
         SERVER_START_REQ( set_thread_info )
         {
             req->handle         = wine_server_obj_handle( handle );
@@ -2615,7 +2856,7 @@ NTSTATUS WINAPI NtSetInformationThread( HANDLE handle, THREADINFOCLASS class,
     {
         ULONG_PTR req_aff;
 
-        if (length != sizeof(ULONG_PTR)) return STATUS_INVALID_PARAMETER;
+        if (length != sizeof(ULONG_PTR)) return STATUS_INFO_LENGTH_MISMATCH;
         req_aff = *(const ULONG_PTR *)data;
 
         SERVER_START_REQ( set_thread_info )
@@ -2641,10 +2882,48 @@ NTSTATUS WINAPI NtSetInformationThread( HANDLE handle, THREADINFOCLASS class,
         SERVER_END_REQ;
         return status;
 
+    case ThreadBreakOnTermination:
+        if (length != sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
+        SERVER_START_REQ( set_thread_extended_info )
+        {
+            req->handle = wine_server_obj_handle( handle );
+            req->mask   = SET_THREAD_EXT_BREAK_ON_TERMINATION;
+            req->break_on_termination = !!*(const ULONG *)data;
+            status = wine_server_call( req );
+        }
+        SERVER_END_REQ;
+        return status;
+
+    case ThreadIoPriority:
+        if (length != sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
+        if (*(const ULONG *)data > 4) return STATUS_INVALID_PARAMETER;
+        SERVER_START_REQ( set_thread_extended_info )
+        {
+            req->handle      = wine_server_obj_handle( handle );
+            req->mask        = SET_THREAD_EXT_IO_PRIORITY;
+            req->io_priority = *(const ULONG *)data;
+            status = wine_server_call( req );
+        }
+        SERVER_END_REQ;
+        return status;
+
+    case ThreadPagePriority:
+        if (length != sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
+        if (*(const ULONG *)data > 5) return STATUS_INVALID_PARAMETER;
+        SERVER_START_REQ( set_thread_extended_info )
+        {
+            req->handle        = wine_server_obj_handle( handle );
+            req->mask          = SET_THREAD_EXT_PAGE_PRIORITY;
+            req->page_priority = *(const ULONG *)data;
+            status = wine_server_call( req );
+        }
+        SERVER_END_REQ;
+        return status;
+
     case ThreadQuerySetWin32StartAddress:
     {
         const PRTL_THREAD_START_ROUTINE *entry = data;
-        if (length != sizeof(PRTL_THREAD_START_ROUTINE)) return STATUS_INVALID_PARAMETER;
+        if (length != sizeof(PRTL_THREAD_START_ROUTINE)) return STATUS_INFO_LENGTH_MISMATCH;
         SERVER_START_REQ( set_thread_info )
         {
             req->handle   = wine_server_obj_handle( handle );
@@ -2661,8 +2940,7 @@ NTSTATUS WINAPI NtSetInformationThread( HANDLE handle, THREADINFOCLASS class,
         const GROUP_AFFINITY *req_aff;
         ULONG_PTR affinity_mask;
 
-        if (length != sizeof(*req_aff)) return STATUS_INVALID_PARAMETER;
-        if (!data) return STATUS_ACCESS_VIOLATION;
+        if (length != sizeof(*req_aff)) return STATUS_INFO_LENGTH_MISMATCH;
         req_aff = data;
 
         /* On Windows the request fails if the reserved fields are set */
@@ -2684,14 +2962,48 @@ NTSTATUS WINAPI NtSetInformationThread( HANDLE handle, THREADINFOCLASS class,
         return status;
     }
 
+    case ThreadIdealProcessorEx:
+    {
+        PROCESSOR_NUMBER *pn = (PROCESSOR_NUMBER *)data;
+        unsigned int prev = 0;
+
+        if (length != sizeof(*pn)) return STATUS_INFO_LENGTH_MISMATCH;
+        if (pn->Group != 0 || pn->Reserved != 0) return STATUS_INVALID_PARAMETER;
+        if (pn->Number != MAXIMUM_PROCESSORS && pn->Number >= cpu_count) return STATUS_INVALID_PARAMETER;
+
+        SERVER_START_REQ( set_thread_extended_info )
+        {
+            req->handle          = wine_server_obj_handle( handle );
+            req->mask            = SET_THREAD_EXT_IDEAL_PROCESSOR;
+            req->ideal_processor = (pn->Number == MAXIMUM_PROCESSORS) ? ~0u : pn->Number;
+            if (!(status = wine_server_call( req ))) prev = reply->prev_ideal_processor;
+        }
+        SERVER_END_REQ;
+        if (!status)
+        {
+            pn->Group = 0;
+            pn->Number = prev;
+            pn->Reserved = 0;
+        }
+        return status;
+    }
+
     case ThreadNameInformation:
     {
         const THREAD_NAME_INFORMATION *info = data;
         THREAD_BASIC_INFORMATION tbi;
 
         if (length != sizeof(*info)) return STATUS_INFO_LENGTH_MISMATCH;
-        if (!info) return STATUS_ACCESS_VIOLATION;
-        if (info->ThreadName.Length && !info->ThreadName.Buffer) return STATUS_ACCESS_VIOLATION;
+        if ((info->ThreadName.Length & 1) || info->ThreadName.Length > info->ThreadName.MaximumLength)
+            return STATUS_INVALID_PARAMETER;
+        if (info->ThreadName.Length)
+        {
+            if (!info->ThreadName.Buffer) return STATUS_ACCESS_VIOLATION;
+            if ((ULONG_PTR)info->ThreadName.Buffer & 1) return STATUS_DATATYPE_MISALIGNMENT;
+            if ((ULONG_PTR)info->ThreadName.Buffer + info->ThreadName.Length < (ULONG_PTR)info->ThreadName.Buffer ||
+                !virtual_check_buffer_for_read( info->ThreadName.Buffer, info->ThreadName.Length ))
+                return STATUS_ACCESS_VIOLATION;
+        }
 
         status = NtQueryInformationThread( handle, ThreadBasicInformation, &tbi, sizeof(tbi), NULL );
         if (handle == GetCurrentThread() || (!status && (HandleToULong(tbi.ClientId.UniqueThread) == GetCurrentThreadId())))
@@ -2710,10 +3022,35 @@ NTSTATUS WINAPI NtSetInformationThread( HANDLE handle, THREADINFOCLASS class,
         }
         SERVER_END_REQ;
 
-        set_native_thread_name( handle, &info->ThreadName );
+        if (!status) set_native_thread_name( handle, &info->ThreadName );
 
         return status;
     }
+
+    case ThreadSelectedCpuSets:
+        if (length & 7) return STATUS_INVALID_PARAMETER;
+        SERVER_START_REQ( set_thread_extended_info )
+        {
+            req->handle = wine_server_obj_handle( handle );
+            req->mask   = SET_THREAD_EXT_CPU_SETS;
+            status = wine_server_call( req );
+        }
+        SERVER_END_REQ;
+        return status;
+
+    case ThreadDynamicCodePolicyInfo:
+        if (length != sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
+        if (handle != NtCurrentThread()) return STATUS_INVALID_PARAMETER;
+        if (*(const ULONG *)data > 1) return STATUS_INVALID_PARAMETER;
+        SERVER_START_REQ( set_thread_extended_info )
+        {
+            req->handle              = wine_server_obj_handle( handle );
+            req->mask                = SET_THREAD_EXT_DYNAMIC_CODE_POLICY;
+            req->dynamic_code_policy = *(const ULONG *)data;
+            status = wine_server_call( req );
+        }
+        SERVER_END_REQ;
+        return status;
 
     case ThreadWineNativeThreadName:
     {
@@ -2730,7 +3067,6 @@ NTSTATUS WINAPI NtSetInformationThread( HANDLE handle, THREADINFOCLASS class,
 
     case ThreadEnableAlignmentFaultFixup:
         if (length != sizeof(BOOLEAN)) return STATUS_INFO_LENGTH_MISMATCH;
-        if (!data) return STATUS_ACCESS_VIOLATION;
         SERVER_START_REQ( set_thread_info )
         {
             req->handle = wine_server_obj_handle( handle );
@@ -2743,25 +3079,47 @@ NTSTATUS WINAPI NtSetInformationThread( HANDLE handle, THREADINFOCLASS class,
         return STATUS_SUCCESS;
 
     case ThreadPowerThrottlingState:
-        if (length != sizeof(THREAD_POWER_THROTTLING_STATE)) return STATUS_INFO_LENGTH_MISMATCH;
-        if (!data) return STATUS_ACCESS_VIOLATION;
-        FIXME( "ThreadPowerThrottling stub!\n" );
-        return STATUS_SUCCESS;
+    {
+        const THREAD_POWER_THROTTLING_STATE *state = data;
+
+        if (length != sizeof(*state)) return STATUS_INFO_LENGTH_MISMATCH;
+        if (state->Version != 1 || (state->ControlMask & ~1u) || (state->StateMask & ~state->ControlMask))
+            return STATUS_INVALID_PARAMETER;
+        SERVER_START_REQ( set_thread_extended_info )
+        {
+            req->handle                   = wine_server_obj_handle( handle );
+            req->mask                     = SET_THREAD_EXT_POWER_THROTTLING;
+            req->power_throttling_control = state->ControlMask;
+            req->power_throttling_state   = state->StateMask;
+            status = wine_server_call( req );
+        }
+        SERVER_END_REQ;
+        return status;
+    }
 
     case ThreadIdealProcessor:
     {
         const ULONG *number = data;
+        unsigned int prev = 0;
 
         if (length != sizeof(*number)) return STATUS_INFO_LENGTH_MISMATCH;
         if (*number > MAXIMUM_PROCESSORS) return STATUS_INVALID_PARAMETER;
-        FIXME( "ThreadIdealProcessor stub!\n" );
-        return STATUS_SUCCESS;
+        SERVER_START_REQ( set_thread_extended_info )
+        {
+            req->handle          = wine_server_obj_handle( handle );
+            req->mask            = SET_THREAD_EXT_IDEAL_PROCESSOR;
+            req->ideal_processor = (*number == MAXIMUM_PROCESSORS) ? ~0u
+                                 : (*number < cpu_count ? *number : (*number % cpu_count));
+            if (!(status = wine_server_call( req ))) prev = reply->prev_ideal_processor;
+        }
+        SERVER_END_REQ;
+        return status ? status : (NTSTATUS)prev;
     }
 
     case ThreadPriorityBoost:
     {
         const DWORD *disable_boost = data;
-        if (length != sizeof(DWORD)) return STATUS_INVALID_PARAMETER;
+        if (length != sizeof(DWORD)) return STATUS_INFO_LENGTH_MISMATCH;
         SERVER_START_REQ( set_thread_info )
         {
             req->handle         = wine_server_obj_handle( handle );
@@ -2789,17 +3147,9 @@ NTSTATUS WINAPI NtSetInformationThread( HANDLE handle, THREADINFOCLASS class,
 #endif
     }
 
-    case ThreadBasicInformation:
-    case ThreadTimes:
-    case ThreadDescriptorTableEntry:
-    case ThreadEventPair_Reusable:
-    case ThreadPerformanceCount:
-    case ThreadAmILastThread:
-    case ThreadSetTlsArrayAddress:
-    case ThreadIsIoPending:
     default:
         FIXME( "info class %d not supported yet\n", class );
-        return STATUS_NOT_IMPLEMENTED;
+        return STATUS_INVALID_INFO_CLASS;
     }
 }
 
@@ -2884,6 +3234,13 @@ NTSTATUS WINAPI NtGetNextThread( HANDLE process, HANDLE thread, ACCESS_MASK acce
     TRACE( "process %p, thread %p, access %#x, attributes %#x, flags %#x, handle %p.\n",
             process, thread, access, attributes, flags, handle );
 
+    if (!handle) return STATUS_ACCESS_VIOLATION;
+    {
+        volatile HANDLE *vh = handle;
+        *vh = *vh;
+    }
+    if (attributes & (~OBJ_VALID_ATTRIBUTES | OBJ_KERNEL_HANDLE)) return STATUS_INVALID_PARAMETER;
+
     SERVER_START_REQ( get_next_thread )
     {
         req->process = wine_server_obj_handle( process );
@@ -2897,6 +3254,25 @@ NTSTATUS WINAPI NtGetNextThread( HANDLE process, HANDLE thread, ACCESS_MASK acce
 
     *handle = ret_handle;
     return ret;
+}
+
+
+/******************************************************************************
+ *              NtWaitForMultipleObjects32  (NTDLL.@)
+ */
+NTSTATUS WINAPI NtWaitForMultipleObjects32( ULONG count, const LONG *handles, WAIT_TYPE type,
+                                            BOOLEAN alertable, const LARGE_INTEGER *timeout )
+{
+    HANDLE handles64[MAXIMUM_WAIT_OBJECTS];
+    ULONG i;
+
+    if (!count || count > MAXIMUM_WAIT_OBJECTS) return STATUS_INVALID_PARAMETER_1;
+    if (type != WaitAll && type != WaitAny) return STATUS_INVALID_PARAMETER_3;
+    if (!handles) return STATUS_ACCESS_VIOLATION;
+    if ((ULONG_PTR)handles & 3) return STATUS_DATATYPE_MISALIGNMENT;
+    if (!virtual_check_buffer_for_read( handles, count * sizeof(LONG) )) return STATUS_ACCESS_VIOLATION;
+    for (i = 0; i < count; i++) handles64[i] = LongToHandle( handles[i] );
+    return NtWaitForMultipleObjects( count, handles64, type, alertable, timeout );
 }
 
 

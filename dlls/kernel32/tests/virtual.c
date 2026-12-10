@@ -210,11 +210,11 @@ static void test_VirtualAllocEx(void)
     if (!b) ok( GetLastError() == ERROR_NOACCESS, "wrong error %lu\n", GetLastError() );
     ok( bytes_written == 0xdeadbeef, "%Iu bytes written\n", bytes_written );
     status = pNtWriteVirtualMemory( hProcess, addr1, src, alloc_size, &bytes_written );
-    todo_wine_if(status == STATUS_SUCCESS)
     ok( status == STATUS_PARTIAL_COPY || broken(status == STATUS_ACCESS_VIOLATION),
         "wrong status %lx\n", status );
-    todo_wine_if(status == STATUS_SUCCESS)
-    ok( bytes_written == 0, "%Iu bytes written\n", bytes_written );
+    ok( bytes_written == 0 ||
+        broken(LOWORD(bytes_written) == 0 || bytes_written == 0xffffffff) /* Win10 1607/1709 */,
+        "%Iu bytes written\n", bytes_written );
 
     b = VirtualProtectEx( hProcess, addr1, alloc_size, PAGE_EXECUTE_READ, &old_prot );
     ok( b, "VirtualProtectEx, error %lu\n", GetLastError() );
@@ -224,21 +224,19 @@ static void test_VirtualAllocEx(void)
     ok( bytes_written == alloc_size, "%Iu bytes written\n", bytes_written );
     bytes_written = 0xdeadbeef;
     status = pNtWriteVirtualMemory( hProcess, addr1, src, alloc_size, &bytes_written );
-    todo_wine_if(status == STATUS_SUCCESS)
     ok( status == STATUS_PARTIAL_COPY || broken(status == STATUS_ACCESS_VIOLATION),
         "wrong status %lx\n", status );
-    todo_wine_if(status == STATUS_SUCCESS)
-    ok( bytes_written == 0, "%Iu bytes written\n", bytes_written );
+    ok( bytes_written == 0 ||
+        broken(LOWORD(bytes_written) == 0 || bytes_written == 0xffffffff) /* Win10 1607/1709 */,
+        "%Iu bytes written\n", bytes_written );
 
     b = VirtualProtectEx( hProcess, addr1, 0x2000, PAGE_EXECUTE_READWRITE, &old_prot );
     ok( b, "VirtualProtectEx, error %lu\n", GetLastError() );
     bytes_written = 0xdeadbeef;
     b = WriteProcessMemory(hProcess, addr1, src, alloc_size, &bytes_written);
-    todo_wine_if(status == STATUS_SUCCESS)
     ok( !b || broken(b), /* <= win10 1507 */ "WriteProcessMemory succeeded\n" );
     bytes_written = 0xdeadbeef;
     status = pNtWriteVirtualMemory( hProcess, addr1, src, alloc_size, &bytes_written );
-    todo_wine_if(status == STATUS_SUCCESS)
     ok( status == STATUS_PARTIAL_COPY || broken(status == STATUS_SUCCESS), /* <= win10 1507 */
         "wrong status %lx\n", status );
     ok( bytes_written == (status ? 0x2000 : alloc_size), "%Iu bytes written\n", bytes_written );
@@ -247,10 +245,8 @@ static void test_VirtualAllocEx(void)
     ok( b, "VirtualProtectEx, error %lu\n", GetLastError() );
     bytes_written = 0xdeadbeef;
     b = WriteProcessMemory(hProcess, addr1, src, alloc_size, &bytes_written);
-    todo_wine_if(status == STATUS_SUCCESS)
     ok( !b || broken(b), /* <= win10 1507 */ "WriteProcessMemory succeeded\n" );
     status = pNtWriteVirtualMemory( hProcess, addr1, src, alloc_size, &bytes_written );
-    todo_wine_if(b)
     ok( status == STATUS_PARTIAL_COPY || broken(status == STATUS_SUCCESS), /* <= win10 1507 */
         "wrong status %lx\n", status );
     ok( bytes_written == (status ? 0x2000 : alloc_size), "%Iu bytes written\n", bytes_written );
@@ -1310,7 +1306,6 @@ static void test_MapViewOfFile(void)
     {
         status = pNtQuerySection( mapping, SectionImageInformation, &image_info,
                                   sizeof(image_info) + ((SIZE_T)0x10000000 << 8), NULL );
-        todo_wine
         ok( status == STATUS_ACCESS_VIOLATION, "NtQuerySection wrong err %lx\n", status );
     }
     CloseHandle(mapping);
@@ -1440,7 +1435,6 @@ static void test_NtAreMappedFilesTheSame(void)
     status = pNtAreMappedFilesTheSame( ptr, GetModuleHandleA("kernel32.dll") );
     ok( status == STATUS_NOT_SAME_DEVICE, "NtAreMappedFilesTheSame returned %lx\n", status );
     status = pNtAreMappedFilesTheSame( GetModuleHandleA("kernel32.dll"), ptr );
-    todo_wine
     ok( status == STATUS_SUCCESS, "NtAreMappedFilesTheSame returned %lx\n", status );
     UnmapViewOfFile( ptr );
     CloseHandle( mapping );
@@ -2291,7 +2285,7 @@ static void test_write_watch(void)
     count = 64;
     ret = pGetWriteWatch( 0, base, size, results, &count, &pagesize );
     ok( !ret, "GetWriteWatch failed %lu\n", GetLastError() );
-    todo_wine_if(count == 2) ok( !count, "wrong count %Iu\n", count );
+    ok( !count, "wrong count %Iu\n", count );
 
     base = VirtualAlloc( base, size, MEM_COMMIT, PAGE_READWRITE );
     ok(!!base, "VirtualAlloc failed.\n");
@@ -2299,7 +2293,7 @@ static void test_write_watch(void)
     count = 64;
     ret = pGetWriteWatch( 0, base, size, results, &count, &pagesize );
     ok( !ret, "GetWriteWatch failed %lu\n", GetLastError() );
-    todo_wine_if(count == 2) ok( !count, "wrong count %Iu\n", count );
+    ok( !count, "wrong count %Iu\n", count );
 
     /* Looks like VirtualProtect latches write watch state somewhere, so if pages are decommitted after,
      * (which normally clears write watch state), a page from range which previously had protection change
@@ -2322,7 +2316,7 @@ static void test_write_watch(void)
     count = 64;
     ret = pGetWriteWatch( 0, base, size, results, &count, &pagesize );
     ok( !ret, "GetWriteWatch failed %lu\n", GetLastError() );
-    todo_wine ok( count == 1, "wrong count %Iu\n", count );
+    ok( count == 1, "wrong count %Iu\n", count );
     ok( results[0] == base + 3*pagesize, "wrong result %p\n", results[0] );
 
     base = VirtualAlloc( base, size, MEM_COMMIT, PAGE_READWRITE );
@@ -2331,7 +2325,7 @@ static void test_write_watch(void)
     count = 64;
     ret = pGetWriteWatch( 0, base, size, results, &count, &pagesize );
     ok( !ret, "GetWriteWatch failed %lu\n", GetLastError() );
-    todo_wine ok( count == 1, "wrong count %Iu\n", count );
+    ok( count == 1, "wrong count %Iu\n", count );
     ok( results[0] == base + 3*pagesize, "wrong result %p\n", results[0] );
 
     base[4*pagesize + 200] = 4;
@@ -2341,7 +2335,7 @@ static void test_write_watch(void)
     count = 64;
     ret = pGetWriteWatch( 0, base, size, results, &count, &pagesize );
     ok( !ret, "GetWriteWatch failed %lu\n", GetLastError() );
-    todo_wine ok( count == 4, "wrong count %Iu\n", count );
+    ok( count == 4, "wrong count %Iu\n", count );
     ok( results[0] == base + 2*pagesize, "wrong result %p\n", results[0] );
     i = 1;
     if (count >= 4)
@@ -2351,7 +2345,7 @@ static void test_write_watch(void)
     }
     ok( results[i] == base + 4*pagesize, "wrong result %p\n", results[i] );
     ++i;
-    todo_wine_if(count == 5) ok( results[i] == base + 6*pagesize, "wrong result %p\n", results[i] );
+    ok( results[i] == base + 6*pagesize, "wrong result %p\n", results[i] );
 
     VirtualFree( base, 0, MEM_RELEASE );
 
@@ -2551,11 +2545,9 @@ static void test_guard_page(void)
     SetLastError( 0xdeadbeef );
     success = VirtualLock( base, size );
     ok( !success, "VirtualLock unexpectedly succeeded\n" );
-    todo_wine
     ok( GetLastError() == STATUS_GUARD_PAGE_VIOLATION, "wrong error %lu\n", GetLastError() );
 
     success = VirtualLock( base, size );
-    todo_wine
     ok( success, "VirtualLock failed %lu\n", GetLastError() );
     if (success)
     {
@@ -2571,13 +2563,11 @@ static void test_guard_page(void)
     ok( info.AllocationProtect == (PAGE_READWRITE | PAGE_GUARD), "wrong AllocationProtect %lx\n", info.AllocationProtect );
     ok( info.RegionSize == size, "wrong RegionSize 0x%Ix\n", info.RegionSize );
     ok( info.State == MEM_COMMIT, "wrong State 0x%lx\n", info.State );
-    todo_wine
     ok( info.Protect == PAGE_READWRITE, "wrong Protect 0x%lx\n", info.Protect );
     ok( info.Type == MEM_PRIVATE, "wrong Type 0x%lx\n", info.Type );
 
     success = VirtualProtect( base, size, PAGE_READWRITE | PAGE_GUARD, &old_prot );
     ok( success, "VirtualProtect failed %lu\n", GetLastError() );
-    todo_wine
     ok( old_prot == PAGE_READWRITE, "wrong old prot %lx\n", old_prot );
 
     /* test directly accessing the memory - we need to setup an exception handler first */
@@ -2703,7 +2693,6 @@ static void test_guard_page(void)
     SetLastError( 0xdeadbeef );
     success = VirtualLock( base, size );
     ok( !success, "VirtualLock unexpectedly succeeded\n" );
-    todo_wine
     ok( GetLastError() == STATUS_GUARD_PAGE_VIOLATION, "wrong error %lu\n", GetLastError() );
 
     count = 64;
@@ -2712,7 +2701,6 @@ static void test_guard_page(void)
     ok( count == 0, "wrong count %Iu\n", count );
 
     success = VirtualLock( base, size );
-    todo_wine
     ok( success, "VirtualLock failed %lu\n", GetLastError() );
     if (success)
     {
@@ -2725,9 +2713,7 @@ static void test_guard_page(void)
     results[0] = (void *)0xdeadbeef;
     ret = pGetWriteWatch( WRITE_WATCH_FLAG_RESET, base, size, results, &count, &pagesize );
     ok( !ret, "GetWriteWatch failed %lu\n", GetLastError() );
-    todo_wine
     ok( count == 1 || broken(count == 0) /* Windows 8 */, "wrong count %Iu\n", count );
-    todo_wine
     ok( results[0] == base || broken(results[0] == (void *)0xdeadbeef) /* Windows 8 */, "wrong result %p\n", results[0] );
 
     VirtualFree( base, 0, MEM_RELEASE );
@@ -3843,9 +3829,7 @@ static void test_CreateFileMapping_protection(void)
                 SetLastError(0xdeadbeef);
                 ret = VirtualQuery(base, &info, sizeof(info));
                 ok(ret, "VirtualQuery failed %ld\n", GetLastError());
-                /* FIXME: remove the condition below once Wine is fixed */
-                todo_wine_if (td[i].prot == PAGE_WRITECOPY || td[i].prot == PAGE_EXECUTE_WRITECOPY)
-                    ok(info.Protect == td[i].prot_after_write, "%ld: got %#lx != expected %#lx\n", i, info.Protect, td[i].prot_after_write);
+                ok(info.Protect == td[i].prot_after_write, "%ld: got %#lx != expected %#lx\n", i, info.Protect, td[i].prot_after_write);
             }
         }
         else
@@ -3859,9 +3843,7 @@ static void test_CreateFileMapping_protection(void)
         SetLastError(0xdeadbeef);
         ret = VirtualProtect(base, si.dwPageSize, PAGE_NOACCESS, &old_prot);
         ok(ret, "%ld: VirtualProtect error %ld\n", i, GetLastError());
-        /* FIXME: remove the condition below once Wine is fixed */
-        todo_wine_if (td[i].prot == PAGE_WRITECOPY || td[i].prot == PAGE_EXECUTE_WRITECOPY)
-            ok(old_prot == td[i].prot_after_write, "%ld: got %#lx != expected %#lx\n", i, old_prot, td[i].prot_after_write);
+        ok(old_prot == td[i].prot_after_write, "%ld: got %#lx != expected %#lx\n", i, old_prot, td[i].prot_after_write);
 
         UnmapViewOfFile(base);
     }
@@ -4048,12 +4030,9 @@ static void test_mapping( HANDLE hfile, DWORD sec_flags, BOOL readonly )
         if (readonly && (page_prot[i] == PAGE_READWRITE || page_prot[i] == PAGE_EXECUTE_READ
                     || page_prot[i] == PAGE_EXECUTE_READWRITE || page_prot[i] == PAGE_EXECUTE_WRITECOPY))
         {
-            todo_wine_if(page_prot[i] == PAGE_EXECUTE_READ || page_prot[i] == PAGE_EXECUTE_WRITECOPY)
-            {
-                ok(!hmap, "%ld: CreateFileMapping(%04lx) should fail\n", i, page_prot[i]);
-                ok(GetLastError() == ERROR_ACCESS_DENIED || broken(GetLastError() == ERROR_INVALID_PARAMETER),
-                        "expected ERROR_ACCESS_DENIED, got %ld\n", GetLastError());
-            }
+            ok(!hmap, "%ld: CreateFileMapping(%04lx) should fail\n", i, page_prot[i]);
+            ok(GetLastError() == ERROR_ACCESS_DENIED || broken(GetLastError() == ERROR_INVALID_PARAMETER),
+                    "expected ERROR_ACCESS_DENIED, got %ld\n", GetLastError());
             if (hmap) CloseHandle(hmap);
             continue;
         }
@@ -4278,10 +4257,8 @@ static void test_mapping( HANDLE hfile, DWORD sec_flags, BOOL readonly )
                 if (ret) *(DWORD*)base = 0xdeadbeef;
                 ret = VirtualQuery(base, &info, sizeof(info));
                 ok(ret, "%ld: VirtualQuery failed %ld\n", j, GetLastError());
-                todo_wine
                 ok(info.Protect == PAGE_READWRITE, "VirtualProtect wrong prot, map %#lx, view %#lx got %#lx\n",
                    page_prot[i], view[j].prot, info.Protect );
-                todo_wine_if (!(sec_flags & SEC_IMAGE))
                 ok(info.RegionSize == si.dwPageSize, "wrong region size %#Ix after write, map %#lx, view %#lx got %#lx\n",
                    info.RegionSize, page_prot[i], view[j].prot, info.Protect );
 
@@ -4316,7 +4293,6 @@ static void test_mapping( HANDLE hfile, DWORD sec_flags, BOOL readonly )
 
                         ret = VirtualQuery(base, &info, sizeof(info));
                         ok(ret, "%ld: VirtualQuery failed %ld\n", j, GetLastError());
-                        todo_wine_if( map_prot_written( page_prot[k] ) != actual_prot )
                         ok(info.Protect == map_prot_written( page_prot[k] ),
                            "VirtualProtect wrong prot, map %#lx, view %#lx, requested prot %#lx got %#lx\n",
                            page_prot[i], view[j].prot, page_prot[k], info.Protect );
@@ -4357,7 +4333,6 @@ static void test_mappings(void)
     SetFilePointer(hfile, 0, NULL, FILE_BEGIN);
     ok(ReadFile(hfile, &data, sizeof(data), &num_bytes, NULL), "ReadFile failed\n");
     ok(num_bytes == sizeof(data), "num_bytes = %ld\n", num_bytes);
-    todo_wine
     ok(!data, "data = %lx\n", data);
 
     CloseHandle( hfile );
@@ -4543,8 +4518,8 @@ static void test_ReadProcessMemory(void)
 
     copied = 1;
     ret = ReadProcessMemory(hproc, ptr, buf, 2 * si.dwPageSize, &copied);
-    todo_wine_if(ret) ok(!ret, "ReadProcessMemory succeeded\n");
-    todo_wine_if(ret) ok(!copied, "copied = %Id\n", copied);
+    ok(!ret, "ReadProcessMemory succeeded\n");
+    ok(!copied, "copied = %Id\n", copied);
 
     ret = ReadProcessMemory(hproc, ptr, buf, si.dwPageSize, &copied);
     ok(ret, "ReadProcessMemory failed %lu\n", GetLastError());

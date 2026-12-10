@@ -21,6 +21,7 @@
 #include "config.h"
 
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/time.h>
@@ -37,6 +38,7 @@
 #include "request.h"
 
 static const WCHAR timer_name[] = {'T','i','m','e','r'};
+static const WCHAR irtimer_name[] = {'I','R','T','i','m','e','r'};
 
 struct type_descr timer_type =
 {
@@ -50,13 +52,26 @@ struct type_descr timer_type =
     },
 };
 
+struct type_descr irtimer_type =
+{
+    { irtimer_name, sizeof(irtimer_name) }, /* name */
+    TIMER_ALL_ACCESS,                       /* valid_access */
+    {                                       /* mapping */
+        STANDARD_RIGHTS_READ | TIMER_QUERY_STATE,
+        STANDARD_RIGHTS_WRITE | TIMER_MODIFY_STATE,
+        STANDARD_RIGHTS_EXECUTE | SYNCHRONIZE,
+        TIMER_ALL_ACCESS
+    },
+};
+
 struct timer
 {
     struct object        obj;       /* object header */
     struct object       *sync;      /* sync object for wait/signal */
     int                  manual;    /* manual reset */
+    int                  no_wake;   /* TIMER_NO_WAKE (Timer2) */
     int                  signaled;  /* current signaled state */
-    unsigned int         period;    /* timer period in ms */
+    abstime_t            period;    /* timer period in 100ns units */
     abstime_t            when;      /* next expiration */
     struct timeout_user *timeout;   /* timeout user */
     struct thread       *thread;    /* thread that set the APC function */
@@ -93,20 +108,47 @@ static const struct object_ops timer_ops =
     timer_destroy              /* destroy */
 };
 
+static const struct object_ops irtimer_ops =
+{
+    sizeof(struct timer),      /* size */
+    &irtimer_type,             /* type */
+    timer_dump,                /* dump */
+    NULL,                      /* add_queue */
+    NULL,                      /* remove_queue */
+    NULL,                      /* signaled */
+    NULL,                      /* satisfied */
+    no_signal,                 /* signal */
+    no_get_fd,                 /* get_fd */
+    timer_get_sync,            /* get_sync */
+    default_map_access,        /* map_access */
+    default_get_sd,            /* get_sd */
+    default_set_sd,            /* set_sd */
+    default_get_full_name,     /* get_full_name */
+    no_lookup_name,            /* lookup_name */
+    directory_link_name,       /* link_name */
+    default_unlink_name,       /* unlink_name */
+    no_open_file,              /* open_file */
+    no_kernel_obj_list,        /* get_kernel_obj_list */
+    no_close_handle,           /* close_handle */
+    timer_destroy              /* destroy */
+};
+
 
 /* create a timer object */
-static struct timer *create_timer( struct object *root, const struct unicode_str *name,
-                                   unsigned int attr, int manual, const struct security_descriptor *sd )
+static struct timer *create_timer_with_ops( struct object *root, const struct object_ops *ops,
+                                            const struct unicode_str *name, unsigned int attr,
+                                            int manual, int no_wake, const struct security_descriptor *sd )
 {
     struct timer *timer;
 
-    if ((timer = create_named_object( root, &timer_ops, name, attr, sd )))
+    if ((timer = create_named_object( root, ops, name, attr, sd )))
     {
         if (get_error() != STATUS_OBJECT_NAME_EXISTS)
         {
             /* initialize it if it didn't already exist */
             timer->sync     = NULL;
             timer->manual   = manual;
+            timer->no_wake  = no_wake;
             timer->signaled = 0;
             timer->when     = 0;
             timer->period   = 0;
@@ -151,8 +193,12 @@ static void timer_callback( void *private )
 
     if (timer->period)  /* schedule the next expiration */
     {
+        unsigned long long cur, per;
         if (timer->when > 0) timer->when = -monotonic_time;
-        timer->when -= (abstime_t)timer->period * 10000;
+        cur = (unsigned long long)(-timer->when);
+        per = (unsigned long long)timer->period;
+        if (per > (unsigned long long)LLONG_MAX - cur) timer->when = -LLONG_MAX;
+        else timer->when = -(abstime_t)(cur + per);
         timer->timeout = add_timeout_user( abstime_to_timeout(timer->when), timer_callback, timer );
     }
     else timer->timeout = NULL;
@@ -161,10 +207,17 @@ static void timer_callback( void *private )
     signal_sync( timer->sync );
 }
 
+static int timer_is_signaled( struct timer *timer )
+{
+    int peek = inproc_sync_is_signaled_peek( timer->sync );
+    if (peek >= 0) timer->signaled = peek;
+    return timer->signaled;
+}
+
 /* cancel a running timer */
 static int cancel_timer( struct timer *timer )
 {
-    int signaled = timer->signaled;
+    int signaled = timer_is_signaled( timer );
 
     if (timer->timeout)
     {
@@ -180,24 +233,34 @@ static int cancel_timer( struct timer *timer )
     return signaled;
 }
 
-/* set the timer expiration and period */
-static int set_timer( struct timer *timer, timeout_t expire, unsigned int period,
+/* set the timer expiration and period (period in 100ns units) */
+static int set_timer( struct timer *timer, timeout_t expire, abstime_t period,
                       client_ptr_t callback, client_ptr_t arg )
 {
     int signaled = cancel_timer( timer );
-    if (timer->manual)
+    timer->signaled = 0;
+    reset_sync( timer->sync );
+    if (expire <= 0)
     {
-        period = 0;  /* period doesn't make any sense for a manual timer */
-        timer->signaled = 0;
-        reset_sync( timer->sync );
+        unsigned long long rel = (expire == LLONG_MIN) ? (unsigned long long)LLONG_MAX : (unsigned long long)(-expire);
+        unsigned long long mono = (unsigned long long)monotonic_time;
+        if (rel > (unsigned long long)LLONG_MAX - mono) timer->when = -LLONG_MAX;
+        else timer->when = -(abstime_t)(rel + mono);
     }
-    timer->when     = (expire <= 0) ? expire - monotonic_time : max( expire, current_time );
+    else
+        timer->when = max( expire, current_time );
     timer->period   = period;
     timer->callback = callback;
     timer->arg      = arg;
     if (callback) timer->thread = (struct thread *)grab_object( current );
-    if (expire != TIMEOUT_INFINITE)
+    if (expire == 0 || (expire > 0 && expire <= current_time))
+    {
+        timer_callback( timer );
+    }
+    else if (expire != TIMEOUT_INFINITE)
+    {
         timer->timeout = add_timeout_user( expire, timer_callback, timer );
+    }
     return signaled;
 }
 
@@ -205,22 +268,22 @@ static void timer_dump( struct object *obj, int verbose )
 {
     struct timer *timer = (struct timer *)obj;
     timeout_t timeout = abstime_to_timeout( timer->when );
-    assert( obj->ops == &timer_ops );
-    fprintf( stderr, "Timer manual=%d when=%s period=%u\n",
-             timer->manual, get_timeout_str(timeout), timer->period );
+    assert( obj->ops == &timer_ops || obj->ops == &irtimer_ops );
+    fprintf( stderr, "Timer manual=%d when=%s period=%llu\n",
+             timer->manual, get_timeout_str(timeout), (unsigned long long)timer->period );
 }
 
 static struct object *timer_get_sync( struct object *obj )
 {
     struct timer *timer = (struct timer *)obj;
-    assert( obj->ops == &timer_ops );
+    assert( obj->ops == &timer_ops || obj->ops == &irtimer_ops );
     return grab_object( timer->sync );
 }
 
 static void timer_destroy( struct object *obj )
 {
     struct timer *timer = (struct timer *)obj;
-    assert( obj->ops == &timer_ops );
+    assert( obj->ops == &timer_ops || obj->ops == &irtimer_ops );
 
     if (timer->timeout) remove_timeout_user( timer->timeout );
     if (timer->thread) release_object( timer->thread );
@@ -238,7 +301,7 @@ DECL_HANDLER(create_timer)
 
     if (!objattr) return;
 
-    if ((timer = create_timer( root, &name, objattr->attributes, req->manual, sd )))
+    if ((timer = create_timer_with_ops( root, &timer_ops, &name, objattr->attributes, req->manual, 0, sd )))
     {
         if (get_error() == STATUS_OBJECT_NAME_EXISTS)
             reply->handle = alloc_handle( current->process, timer, req->access, objattr->attributes );
@@ -265,12 +328,28 @@ DECL_HANDLER(set_timer)
 {
     struct timer *timer;
 
-    if ((timer = (struct timer *)get_handle_obj( current->process, req->handle,
-                                                 TIMER_MODIFY_STATE, &timer_ops )))
+    if (req->allow_irtimer)
     {
-        reply->signaled = set_timer( timer, req->expire, req->period, req->callback, req->arg );
-        release_object( timer );
+        struct object *obj = get_handle_obj( current->process, req->handle, TIMER_MODIFY_STATE, NULL );
+        if (!obj) return;
+        if (obj->ops != &timer_ops && obj->ops != &irtimer_ops)
+        {
+            release_object( obj );
+            set_error( STATUS_OBJECT_TYPE_MISMATCH );
+            return;
+        }
+        timer = (struct timer *)obj;
     }
+    else
+    {
+        timer = (struct timer *)get_handle_obj( current->process, req->handle,
+                                                TIMER_MODIFY_STATE, &timer_ops );
+        if (!timer) return;
+    }
+
+    reply->signaled = set_timer( timer, req->expire, (abstime_t)(unsigned int)req->period * 10000,
+                                 req->callback, req->arg );
+    release_object( timer );
 }
 
 /* cancel a waitable timer */
@@ -295,7 +374,71 @@ DECL_HANDLER(get_timer_info)
                                                  TIMER_QUERY_STATE, &timer_ops )))
     {
         reply->when      = timer->when;
-        reply->signaled  = timer->signaled;
+        reply->signaled  = timer_is_signaled( timer );
+        release_object( timer );
+    }
+}
+
+/* create a Timer2 (IRTimer) */
+DECL_HANDLER(create_timer2)
+{
+    struct timer *timer;
+    struct unicode_str name;
+    struct object *root;
+    const struct security_descriptor *sd;
+    const struct object_attributes *objattr;
+    int manual  = !!(req->attributes & 0x80000000);
+    int no_wake = !!(req->attributes & 0x00000008);
+
+    if ((req->attributes & ~0x8000000e) || (req->attributes & 0xe) == 0xa || (req->attributes & 0xe) == 0xe)
+    {
+        set_error( STATUS_INVALID_PARAMETER_4 );
+        return;
+    }
+    if (!(objattr = get_req_object_attributes( &sd, &name, &root ))) return;
+
+    if ((timer = create_timer_with_ops( root, &irtimer_ops, &name, objattr->attributes, manual, no_wake, sd )))
+    {
+        if (get_error() == STATUS_OBJECT_NAME_EXISTS)
+            reply->handle = alloc_handle( current->process, timer, req->access, objattr->attributes );
+        else
+            reply->handle = alloc_handle_no_access_check( current->process, timer,
+                                                          req->access, objattr->attributes );
+        release_object( timer );
+    }
+
+    if (root) release_object( root );
+}
+
+/* set a Timer2 (IRTimer) */
+DECL_HANDLER(set_timer2)
+{
+    struct timer *timer;
+
+    if (!(timer = (struct timer *)get_handle_obj( current->process, req->handle,
+                                                  TIMER_MODIFY_STATE, &irtimer_ops )))
+        return;
+
+    if (timer->no_wake && req->period != 0)
+    {
+        set_error( STATUS_INVALID_PARAMETER );
+        release_object( timer );
+        return;
+    }
+
+    set_timer( timer, req->expire, req->period, 0, 0 );
+    release_object( timer );
+}
+
+/* cancel a Timer2 (IRTimer) */
+DECL_HANDLER(cancel_timer2)
+{
+    struct timer *timer;
+
+    if ((timer = (struct timer *)get_handle_obj( current->process, req->handle,
+                                                 TIMER_MODIFY_STATE, &irtimer_ops )))
+    {
+        cancel_timer( timer );
         release_object( timer );
     }
 }

@@ -243,6 +243,7 @@ struct inode
     struct list         entry;      /* inode hash list entry */
     struct device      *device;     /* device containing this inode */
     ino_t               ino;        /* inode number */
+    int                 delete_pending; /* inode marked for deletion */
     struct list         open;       /* list of open file descriptors */
     struct list         locks;      /* list of file locks */
     struct list         closed;     /* list of file descriptors to close at destroy time */
@@ -286,6 +287,7 @@ struct file_lock
     struct list         fd_entry;    /* entry in list of locks on a given fd */
     struct list         inode_entry; /* entry in inode list of locks */
     int                 shared;      /* shared lock? */
+    unsigned int        key;         /* lock key */
     file_pos_t          start;       /* locked region is interval [start;end) */
     file_pos_t          end;
     struct process     *process;     /* process owning this lock */
@@ -1176,6 +1178,25 @@ static void inode_destroy( struct object *obj )
     release_object( inode->device );
 }
 
+/* find an existing inode object without creating one */
+static struct inode *find_inode( dev_t dev, ino_t ino )
+{
+    struct device *device;
+    struct inode *inode;
+    unsigned int dhash = dev % DEVICE_HASH_SIZE;
+    unsigned int hash = ino % INODE_HASH_SIZE;
+
+    if (!device_hash[dhash].next) return NULL;
+    LIST_FOR_EACH_ENTRY( device, &device_hash[dhash], struct device, entry )
+    {
+        if (device->dev != dev) continue;
+        LIST_FOR_EACH_ENTRY( inode, &device->inode_hash[hash], struct inode, entry )
+            if (inode->ino == ino) return inode;
+        break;
+    }
+    return NULL;
+}
+
 /* retrieve the inode object for a given fd, creating it if needed */
 static struct inode *get_inode( dev_t dev, ino_t ino, int unix_fd )
 {
@@ -1199,6 +1220,7 @@ static struct inode *get_inode( dev_t dev, ino_t ino, int unix_fd )
     {
         inode->device = device;
         inode->ino    = ino;
+        inode->delete_pending = 0;
         list_init( &inode->open );
         list_init( &inode->locks );
         list_init( &inode->closed );
@@ -1221,6 +1243,13 @@ static int inode_has_pending_close( struct inode *inode, const char *path )
 /* add fd to the inode list of file descriptors to close */
 static void inode_add_closed_fd( struct inode *inode, struct closed_fd *fd )
 {
+    if ((fd->disp_flags & FILE_DISPOSITION_DELETE) &&
+        !(fd->disp_flags & FILE_DISPOSITION_POSIX_SEMANTICS) &&
+        !list_empty( &inode->open ))
+    {
+        inode->delete_pending = 1;
+    }
+
     if (!list_empty( &inode->locks ))
     {
         list_add_head( &inode->closed, &fd->entry );
@@ -1450,13 +1479,14 @@ static void remove_unix_locks( struct fd *fd, file_pos_t start, file_pos_t end )
 }
 
 /* create a new lock on a fd */
-static struct file_lock *add_lock( struct fd *fd, int shared, file_pos_t start, file_pos_t end )
+static struct file_lock *add_lock( struct fd *fd, int shared, unsigned int key, file_pos_t start, file_pos_t end )
 {
     struct file_lock *lock;
 
     if (!(lock = alloc_object( &file_lock_ops ))) return NULL;
     lock->sync    = NULL;
     lock->shared  = shared;
+    lock->key     = key;
     lock->start   = start;
     lock->end     = end;
     lock->fd      = fd;
@@ -1520,7 +1550,7 @@ static void remove_fd_locks( struct fd *fd )
 
 /* add a lock on an fd */
 /* returns handle to wait on */
-obj_handle_t lock_fd( struct fd *fd, file_pos_t start, file_pos_t count, int shared, int wait )
+obj_handle_t lock_fd( struct fd *fd, file_pos_t start, file_pos_t count, unsigned int key, int shared, int wait )
 {
     struct file_lock *lock;
     file_pos_t end = start + count;
@@ -1542,11 +1572,11 @@ obj_handle_t lock_fd( struct fd *fd, file_pos_t start, file_pos_t count, int sha
     LIST_FOR_EACH_ENTRY( lock, &fd->inode->locks, struct file_lock, inode_entry )
     {
         if (!lock_overlaps( lock, start, end )) continue;
-        if (shared && (lock->shared || lock->fd == fd)) continue;
+        if (shared && (lock->shared || (lock->fd == fd && lock->key == key))) continue;
         /* found one */
         if (!wait)
         {
-            set_error( STATUS_FILE_LOCK_CONFLICT );
+            set_error( STATUS_LOCK_NOT_GRANTED );
             return 0;
         }
         set_error( STATUS_PENDING );
@@ -1554,17 +1584,18 @@ obj_handle_t lock_fd( struct fd *fd, file_pos_t start, file_pos_t count, int sha
     }
 
     /* not found, add it */
-    if (add_lock( fd, shared, start, end )) return 0;
+    if (add_lock( fd, shared, key, start, end )) return 0;
     if (get_error() == STATUS_FILE_LOCK_CONFLICT)
     {
         /* Unix lock conflict -> tell client to wait and retry */
         if (wait) set_error( STATUS_PENDING );
+        else set_error( STATUS_LOCK_NOT_GRANTED );
     }
     return 0;
 }
 
 /* remove a lock on an fd */
-void unlock_fd( struct fd *fd, file_pos_t start, file_pos_t count )
+void unlock_fd( struct fd *fd, file_pos_t start, file_pos_t count, unsigned int key )
 {
     struct file_lock *lock;
     file_pos_t end = start + count;
@@ -1572,13 +1603,34 @@ void unlock_fd( struct fd *fd, file_pos_t start, file_pos_t count )
     /* find an existing lock with the exact same parameters */
     LIST_FOR_EACH_ENTRY( lock, &fd->locks, struct file_lock, fd_entry )
     {
-        if ((lock->start == start) && (lock->end == end))
+        if ((lock->start == start) && (lock->end == end) && (lock->key == key))
         {
             remove_lock( lock, 1 );
             return;
         }
     }
     set_error( STATUS_FILE_LOCK_CONFLICT );
+}
+
+/* check whether reading or writing [start, start + count) conflicts with any lock */
+void check_fd_lock( struct fd *fd, file_pos_t start, file_pos_t count, unsigned int key, int write )
+{
+    struct file_lock *lock;
+    file_pos_t end;
+
+    if (!fd->inode || !count) return;
+    end = start + count;
+    if (end && end < start) end = 0;
+
+    LIST_FOR_EACH_ENTRY( lock, &fd->inode->locks, struct file_lock, inode_entry )
+    {
+        if (lock->start == lock->end) continue;
+        if (!lock_overlaps( lock, start, end )) continue;
+        if (!write && lock->shared) continue;
+        if (lock->fd == fd && lock->key == key && (!write || !lock->shared)) continue;
+        set_error( STATUS_FILE_LOCK_CONFLICT );
+        return;
+    }
 }
 
 
@@ -1945,6 +1997,11 @@ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_nam
         set_error( STATUS_INVALID_PARAMETER );
         return NULL;
     }
+    if ((options & FILE_DIRECTORY_FILE) && (options & FILE_NON_DIRECTORY_FILE))
+    {
+        set_error( STATUS_INVALID_PARAMETER );
+        return NULL;
+    }
 
     if (!(fd = alloc_fd_object())) return NULL;
 
@@ -1962,6 +2019,16 @@ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_nam
         {
             file_set_error();
             root_fd = -1;
+            goto error;
+        }
+    }
+
+    if (!stat( name, &st ))
+    {
+        struct inode *existing = find_inode( st.st_dev, st.st_ino );
+        if (existing && existing->delete_pending)
+        {
+            set_error( STATUS_DELETE_PENDING );
             goto error;
         }
     }
@@ -2042,6 +2109,11 @@ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_nam
         closed_fd = NULL;
 
         /* check directory options */
+        if (inode->delete_pending)
+        {
+            set_error( STATUS_DELETE_PENDING );
+            goto error;
+        }
         if ((options & FILE_DIRECTORY_FILE) && !S_ISDIR(st.st_mode))
         {
             set_error( STATUS_NOT_A_DIRECTORY );
@@ -2479,6 +2551,8 @@ static int xattr_fremove( int filedes, const char *name )
 
 static void set_reparse_point( struct fd *fd, struct async *async )
 {
+    const REPARSE_DATA_BUFFER *data = get_req_data();
+    data_size_t data_size = get_req_data_size();
     char *reparse_name;
     struct stat st;
     size_t len;
@@ -2489,19 +2563,91 @@ static void set_reparse_point( struct fd *fd, struct async *async )
         return;
     }
 
+    if (data_size < offsetof( REPARSE_DATA_BUFFER, GenericReparseBuffer ) ||
+        data_size > MAXIMUM_REPARSE_DATA_BUFFER_SIZE)
+    {
+        set_error( STATUS_INVALID_BUFFER_SIZE );
+        return;
+    }
+
+    if (!data->ReparseTag)
+    {
+        set_error( STATUS_IO_REPARSE_TAG_INVALID );
+        return;
+    }
+
     if (fstat( fd->unix_fd, &st ) == -1)
     {
         file_set_error();
         return;
     }
 
-    if (S_ISDIR(st.st_mode) && !is_dir_empty( fd->unix_fd ))
+    if (data->ReparseTag == IO_REPARSE_TAG_MOUNT_POINT)
+    {
+        size_t hdr_size = offsetof( REPARSE_DATA_BUFFER, MountPointReparseBuffer.PathBuffer );
+        size_t path_len;
+        if (!S_ISDIR(st.st_mode))
+        {
+            set_error( STATUS_NOT_A_DIRECTORY );
+            return;
+        }
+        if (data_size < hdr_size)
+        {
+            set_error( STATUS_IO_REPARSE_DATA_INVALID );
+            return;
+        }
+        path_len = data_size - hdr_size;
+        if (!data->MountPointReparseBuffer.SubstituteNameLength ||
+            (data->MountPointReparseBuffer.SubstituteNameOffset & 1) ||
+            (data->MountPointReparseBuffer.SubstituteNameLength & 1) ||
+            (data->MountPointReparseBuffer.PrintNameOffset & 1) ||
+            (data->MountPointReparseBuffer.PrintNameLength & 1) ||
+            (size_t)data->MountPointReparseBuffer.SubstituteNameOffset +
+                data->MountPointReparseBuffer.SubstituteNameLength > path_len ||
+            (size_t)data->MountPointReparseBuffer.PrintNameOffset +
+                data->MountPointReparseBuffer.PrintNameLength > path_len)
+        {
+            set_error( STATUS_IO_REPARSE_DATA_INVALID );
+            return;
+        }
+    }
+    else if (data->ReparseTag == IO_REPARSE_TAG_SYMLINK)
+    {
+        size_t hdr_size = offsetof( REPARSE_DATA_BUFFER, SymbolicLinkReparseBuffer.PathBuffer );
+        size_t path_len;
+        if (!S_ISDIR(st.st_mode) && st.st_size > 0)
+        {
+            set_error( STATUS_IO_REPARSE_DATA_INVALID );
+            return;
+        }
+        if (data_size < hdr_size)
+        {
+            set_error( STATUS_IO_REPARSE_DATA_INVALID );
+            return;
+        }
+        path_len = data_size - hdr_size;
+        if (!data->SymbolicLinkReparseBuffer.SubstituteNameLength ||
+            (data->SymbolicLinkReparseBuffer.SubstituteNameOffset & 1) ||
+            (data->SymbolicLinkReparseBuffer.SubstituteNameLength & 1) ||
+            (data->SymbolicLinkReparseBuffer.PrintNameOffset & 1) ||
+            (data->SymbolicLinkReparseBuffer.PrintNameLength & 1) ||
+            (size_t)data->SymbolicLinkReparseBuffer.SubstituteNameOffset +
+                data->SymbolicLinkReparseBuffer.SubstituteNameLength > path_len ||
+            (size_t)data->SymbolicLinkReparseBuffer.PrintNameOffset +
+                data->SymbolicLinkReparseBuffer.PrintNameLength > path_len)
+        {
+            set_error( STATUS_IO_REPARSE_DATA_INVALID );
+            return;
+        }
+    }
+
+    if (S_ISDIR(st.st_mode) && !(data->ReparseTag & 0x10000000) && !is_dir_empty( fd->unix_fd ))
     {
         set_error( STATUS_DIRECTORY_NOT_EMPTY );
         return;
     }
 
-    if (xattr_fset( fd->unix_fd, XATTR_REPARSE, get_req_data(), get_req_data_size() ) < 0)
+    if (xattr_fset( fd->unix_fd, XATTR_REPARSE, data, data_size ) < 0)
     {
         file_set_error();
         return;
@@ -2512,18 +2658,37 @@ static void set_reparse_point( struct fd *fd, struct async *async )
     {
         /* we are adding a reparse point where there previously was not one;
          * move the file out of the way so open attempts will fail */
+        char *old_name = fd->unix_name;
+        struct fd *other;
 
         if (!(reparse_name = mem_alloc( len + 2 ))) return;
-        memcpy( reparse_name, fd->unix_name, len );
+        memcpy( reparse_name, old_name, len );
         strcpy( reparse_name + len, "?" );
 
-        if (rename( fd->unix_name, reparse_name ))
+        if (rename( old_name, reparse_name ))
         {
+            file_set_error();
             free( reparse_name );
             return;
         }
-        free( fd->unix_name );
         fd->closed->unix_name = fd->unix_name = reparse_name;
+        if (fd->inode)
+        {
+            LIST_FOR_EACH_ENTRY( other, &fd->inode->open, struct fd, inode_entry )
+            {
+                char *dup;
+                if (other == fd || !other->unix_name || strcmp( other->unix_name, old_name )) continue;
+                dup = mem_alloc( len + 2 );
+                if (dup)
+                {
+                    memcpy( dup, reparse_name, len + 2 );
+                    free( other->unix_name );
+                    other->unix_name = dup;
+                    if (other->closed) other->closed->unix_name = dup;
+                }
+            }
+        }
+        free( old_name );
     }
 }
 
@@ -2608,6 +2773,21 @@ static void delete_reparse_point( struct fd *fd, struct async *async )
         return;
     }
 
+    {
+        char existing[MAXIMUM_REPARSE_DATA_BUFFER_SIZE];
+        int ret = xattr_fget( fd->unix_fd, XATTR_REPARSE, existing, sizeof(existing) );
+        if (ret >= (int)sizeof(ULONG))
+        {
+            ULONG existing_tag;
+            memcpy( &existing_tag, existing, sizeof(existing_tag) );
+            if (existing_tag != data->ReparseTag)
+            {
+                set_error( STATUS_IO_REPARSE_TAG_MISMATCH );
+                return;
+            }
+        }
+    }
+
     if (!(base_name = mem_alloc( len )))
         return;
     memcpy( base_name, fd->unix_name, len - 1 );
@@ -2620,8 +2800,29 @@ static void delete_reparse_point( struct fd *fd, struct async *async )
         return;
     }
 
-    free( fd->unix_name );
-    fd->closed->unix_name = fd->unix_name = base_name;
+    {
+        char *old_name = fd->unix_name;
+        struct fd *other;
+
+        fd->closed->unix_name = fd->unix_name = base_name;
+        if (fd->inode)
+        {
+            LIST_FOR_EACH_ENTRY( other, &fd->inode->open, struct fd, inode_entry )
+            {
+                char *dup;
+                if (other == fd || !other->unix_name || strcmp( other->unix_name, old_name )) continue;
+                dup = mem_alloc( len );
+                if (dup)
+                {
+                    memcpy( dup, base_name, len );
+                    free( other->unix_name );
+                    other->unix_name = dup;
+                    if (other->closed) other->closed->unix_name = dup;
+                }
+            }
+        }
+        free( old_name );
+    }
 
     xattr_fremove( fd->unix_fd, XATTR_REPARSE );
 }
@@ -2757,7 +2958,7 @@ void default_fd_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
         break;
 
     default:
-        set_error( STATUS_NOT_SUPPORTED );
+        set_error( STATUS_INVALID_DEVICE_REQUEST );
     }
 }
 
@@ -2842,9 +3043,55 @@ static void set_fd_disposition( struct fd *fd, unsigned int flags )
     if (flags & FILE_DISPOSITION_ON_CLOSE)
         fd->options &= ~FILE_DELETE_ON_CLOSE;
 
-    fd->closed->disp_flags =
-        (flags & (FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS)) |
-        ((fd->options & FILE_DELETE_ON_CLOSE) ? FILE_DISPOSITION_DELETE : 0);
+    if (flags & FILE_DISPOSITION_DELETE)
+    {
+        fd->inode->delete_pending = 1;
+        fd->closed->disp_flags =
+            (flags & (FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS)) |
+            ((fd->options & FILE_DELETE_ON_CLOSE) ? FILE_DISPOSITION_DELETE : 0);
+    }
+    else
+    {
+        struct fd *fd_ptr;
+        struct closed_fd *closed_ptr;
+
+        fd->inode->delete_pending = 0;
+        LIST_FOR_EACH_ENTRY( fd_ptr, &fd->inode->open, struct fd, inode_entry )
+        {
+            if (!(fd_ptr->options & FILE_DELETE_ON_CLOSE))
+                fd_ptr->closed->disp_flags &= ~(FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS);
+        }
+        LIST_FOR_EACH_ENTRY( closed_ptr, &fd->inode->closed, struct closed_fd, entry )
+        {
+            closed_ptr->disp_flags &= ~(FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS);
+        }
+        fd->closed->disp_flags = (fd->options & FILE_DELETE_ON_CLOSE) ? FILE_DISPOSITION_DELETE : 0;
+    }
+}
+
+static int dir_has_open_children( struct inode *dir_inode, const char *dir_name )
+{
+    struct device *device = dir_inode->device;
+    size_t dir_len = strlen( dir_name );
+    unsigned int i;
+
+    for (i = 0; i < INODE_HASH_SIZE; i++)
+    {
+        struct inode *inode;
+        LIST_FOR_EACH_ENTRY( inode, &device->inode_hash[i], struct inode, entry )
+        {
+            struct fd *fd_ptr;
+            if (inode == dir_inode) continue;
+            LIST_FOR_EACH_ENTRY( fd_ptr, &inode->open, struct fd, inode_entry )
+            {
+                if (fd_ptr->unix_name &&
+                    !strncmp( fd_ptr->unix_name, dir_name, dir_len ) &&
+                    fd_ptr->unix_name[dir_len] == '/')
+                    return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 /* set new name for the fd */
@@ -2852,8 +3099,10 @@ static void set_fd_name( struct fd *fd, struct fd *root, const char *nameptr, da
                          struct unicode_str nt_name, int create_link, unsigned int flags )
 {
     struct inode *inode;
+    struct fd *fd_ptr;
     struct stat st, st2;
-    char *name;
+    char *name, *new_unix_name;
+    int have_st2 = !fstat( fd->unix_fd, &st2 );
     const unsigned int replace = flags & FILE_RENAME_REPLACE_IF_EXISTS;
 
     if (!fd->inode || !fd->unix_name)
@@ -2891,62 +3140,81 @@ static void set_fd_name( struct fd *fd, struct fd *root, const char *nameptr, da
     }
 
     /* when creating a hard link, source cannot be a dir */
-    if (create_link && !fstat( fd->unix_fd, &st ) && S_ISDIR( st.st_mode ))
+    if (create_link && have_st2 && S_ISDIR( st2.st_mode ))
     {
         set_error( STATUS_FILE_IS_A_DIRECTORY );
         goto failed;
     }
 
+    /* cannot rename a directory if any child inside it has an open handle */
+    if (!create_link && have_st2 && S_ISDIR( st2.st_mode ) &&
+        dir_has_open_children( fd->inode, fd->unix_name ))
+    {
+        set_error( STATUS_ACCESS_DENIED );
+        goto failed;
+    }
+
     if (!stat( name, &st ))
     {
-        if (!fstat( fd->unix_fd, &st2 ) && st.st_ino == st2.st_ino && st.st_dev == st2.st_dev)
+        if (have_st2 && st.st_ino == st2.st_ino && st.st_dev == st2.st_dev)
         {
-            if (create_link && !replace) set_error( STATUS_OBJECT_NAME_COLLISION );
-            free( name );
-            return;
+            if (create_link)
+            {
+                if (!replace) set_error( STATUS_OBJECT_NAME_COLLISION );
+                free( name );
+                return;
+            }
+            if (!strcmp( fd->unix_name, name ))
+            {
+                free( name );
+                return;
+            }
+            /* case-only rename on the same inode: fall through to rename() */
         }
-
-        if (!replace)
+        else
         {
-            set_error( STATUS_OBJECT_NAME_COLLISION );
-            goto failed;
-        }
+            if (!replace)
+            {
+                set_error( STATUS_OBJECT_NAME_COLLISION );
+                goto failed;
+            }
 
-        /* can't replace directories or special files */
-        if (!S_ISREG( st.st_mode ))
-        {
-            set_error( STATUS_ACCESS_DENIED );
-            goto failed;
-        }
-
-        /* read-only files cannot be replaced */
-        if (!(st.st_mode & (S_IWUSR | S_IWGRP | S_IWOTH)) &&
-            !(flags & FILE_RENAME_IGNORE_READONLY_ATTRIBUTE))
-        {
-            set_error( STATUS_ACCESS_DENIED );
-            goto failed;
-        }
-
-        /* can't replace an opened file */
-        if ((inode = get_inode( st.st_dev, st.st_ino, -1 )))
-        {
-            int is_empty = list_empty( &inode->open );
-            release_object( inode );
-            if (!is_empty)
+            /* can't replace directories or special files */
+            if (!S_ISREG( st.st_mode ))
             {
                 set_error( STATUS_ACCESS_DENIED );
                 goto failed;
             }
-        }
 
-        /* link() expects that the target doesn't exist */
-        /* rename() cannot replace files with directories */
-        if (create_link || S_ISDIR( st2.st_mode ))
-        {
-            if (unlink( name ))
+            /* read-only files cannot be replaced */
+            if (!(st.st_mode & (S_IWUSR | S_IWGRP | S_IWOTH)) &&
+                !(flags & FILE_RENAME_IGNORE_READONLY_ATTRIBUTE))
             {
-                file_set_error();
+                set_error( STATUS_ACCESS_DENIED );
                 goto failed;
+            }
+
+            /* can't replace an opened file */
+            if ((inode = get_inode( st.st_dev, st.st_ino, -1 )))
+            {
+                int is_empty = list_empty( &inode->open );
+                release_object( inode );
+                if (!is_empty)
+                {
+                    set_error( STATUS_ACCESS_DENIED );
+                    goto failed;
+                }
+            }
+
+            /* link() expects that the target doesn't exist */
+            /* rename() cannot replace files with directories */
+            if (create_link || (have_st2 && S_ISDIR( st2.st_mode )))
+            {
+                if (unlink( name ))
+                {
+                    file_set_error();
+                    goto failed;
+                }
             }
         }
     }
@@ -2975,13 +3243,44 @@ static void set_fd_name( struct fd *fd, struct fd *root, const char *nameptr, da
         fchmod( fd->unix_fd, st.st_mode );
     }
 
-    free( fd->nt_name );
-    fd->nt_name = dup_nt_name( root, nt_name, &fd->nt_namelen );
-    free( fd->unix_name );
-    fd->closed->unix_name = fd->unix_name = realpath( name, NULL );
+    new_unix_name = realpath( name, NULL );
     free( name );
-    if (!fd->unix_name)
+    if (!new_unix_name)
+    {
         set_error( STATUS_NO_MEMORY );
+        return;
+    }
+
+    {
+        char *old_unix_name = fd->unix_name;
+        LIST_FOR_EACH_ENTRY( fd_ptr, &fd->inode->open, struct fd, inode_entry )
+        {
+            char *dup_u;
+            WCHAR *dup_nt;
+            data_size_t dup_ntlen;
+
+            if (fd_ptr == fd) continue;
+            if (!fd_ptr->unix_name || !old_unix_name || strcmp( fd_ptr->unix_name, old_unix_name )) continue;
+            dup_u = strdup( new_unix_name );
+            if (!dup_u) continue;
+            dup_nt = dup_nt_name( root, nt_name, &dup_ntlen );
+            free( fd_ptr->nt_name );
+            fd_ptr->nt_name = dup_nt;
+            fd_ptr->nt_namelen = dup_nt ? dup_ntlen : 0;
+            free( fd_ptr->unix_name );
+            fd_ptr->closed->unix_name = fd_ptr->unix_name = dup_u;
+        }
+        {
+            WCHAR *dup_nt;
+            data_size_t dup_ntlen;
+            dup_nt = dup_nt_name( root, nt_name, &dup_ntlen );
+            free( fd->nt_name );
+            fd->nt_name = dup_nt;
+            fd->nt_namelen = dup_nt ? dup_ntlen : 0;
+            free( old_unix_name );
+            fd->closed->unix_name = fd->unix_name = new_unix_name;
+        }
+    }
     return;
 
 failed:
@@ -3044,6 +3343,13 @@ DECL_HANDLER(flush)
     struct async *async;
 
     if (!fd) return;
+
+    if (is_named_pipe_fd( fd ) && !(get_handle_access( current->process, req->async.handle ) & FILE_WRITE_DATA))
+    {
+        set_error( STATUS_ACCESS_DENIED );
+        release_object( fd );
+        return;
+    }
 
     if ((async = create_request_async( fd, fd->comp_flags, &req->async, 0 )))
     {
@@ -3235,13 +3541,84 @@ DECL_HANDLER(set_completion_info)
 
     if (fd)
     {
-        if (is_fd_overlapped( fd ) && !fd->completion)
+        if (!is_fd_overlapped( fd ))
+            set_error( STATUS_INVALID_PARAMETER );
+        else if (req->replace)
+        {
+            if (!list_empty( &fd->read_q.queue ) || !list_empty( &fd->write_q.queue ) ||
+                !list_empty( &fd->wait_q.queue ))
+            {
+                set_error( STATUS_INVALID_PARAMETER );
+            }
+            else if (req->chandle)
+            {
+                struct completion *comp = get_completion_obj( current->process, req->chandle, IO_COMPLETION_MODIFY_STATE );
+                if (comp)
+                {
+                    if (fd->completion) release_object( fd->completion );
+                    fd->completion = comp;
+                    fd->comp_key = req->ckey;
+                    set_fd_signaled( fd, 1 );
+                }
+            }
+            else
+            {
+                if (fd->completion) release_object( fd->completion );
+                fd->completion = NULL;
+                fd->comp_key = 0;
+            }
+        }
+        else if (!fd->completion)
         {
             fd->completion = get_completion_obj( current->process, req->chandle, IO_COMPLETION_MODIFY_STATE );
             fd->comp_key = req->ckey;
             set_fd_signaled( fd, 1 );
         }
         else set_error( STATUS_INVALID_PARAMETER );
+        release_object( fd );
+    }
+}
+
+/* get fd access/options/delete_pending metadata */
+DECL_HANDLER(get_fd_info)
+{
+    struct fd *fd = get_handle_fd_obj( current->process, req->handle, 0 );
+    if (fd)
+    {
+        reply->access = get_handle_access( current->process, req->handle );
+        reply->options = fd->options;
+        reply->delete_pending = fd->inode ? fd->inode->delete_pending : 0;
+        release_object( fd );
+    }
+}
+
+/* set fd mode options */
+DECL_HANDLER(set_fd_mode)
+{
+    const unsigned int allowed = FILE_WRITE_THROUGH | FILE_SEQUENTIAL_ONLY |
+                                 FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT;
+    struct fd *fd;
+
+    if ((req->options & ~allowed) ||
+        (req->options & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT)) ==
+        (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT))
+    {
+        set_error( STATUS_INVALID_PARAMETER );
+        return;
+    }
+
+    if ((fd = get_handle_fd_obj( current->process, req->handle, 0 )))
+    {
+        unsigned int access = get_handle_access( current->process, req->handle );
+        if ((req->options & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT)) &&
+            !(access & SYNCHRONIZE))
+        {
+            set_error( STATUS_INVALID_PARAMETER );
+        }
+        else
+        {
+            fd->options = (fd->options & ~allowed) | req->options;
+        }
         release_object( fd );
     }
 }
@@ -3314,7 +3691,7 @@ DECL_HANDLER(set_fd_name_info)
         if (!root_fd) return;
     }
 
-    if ((fd = get_handle_fd_obj( current->process, req->handle, 0 )))
+    if ((fd = get_handle_fd_obj( current->process, req->handle, req->link ? 0 : DELETE )))
     {
         set_fd_name( fd, root_fd, (const char *)get_req_data() + req->namelen,
                      get_req_data_size() - req->namelen, nt_name, req->link, req->flags );

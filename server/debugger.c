@@ -73,6 +73,7 @@ struct debug_obj
     struct object       *sync;       /* sync object for wait/signal */
     struct list          event_queue; /* pending events queue */
     unsigned int         flags;       /* debug flags */
+    int                  deleting;    /* set when last handle is closing */
 };
 
 
@@ -107,6 +108,7 @@ static const struct object_ops debug_event_ops =
 
 static void debug_obj_dump( struct object *obj, int verbose );
 static struct object *debug_obj_get_sync( struct object *obj );
+static int debug_obj_close_handle( struct object *obj, struct process *process, obj_handle_t handle );
 static void debug_obj_destroy( struct object *obj );
 
 static const struct object_ops debug_obj_ops =
@@ -130,7 +132,7 @@ static const struct object_ops debug_obj_ops =
     default_unlink_name,           /* unlink_name */
     no_open_file,                  /* open_file */
     no_kernel_obj_list,            /* get_kernel_obj_list */
-    no_close_handle,               /* close_handle */
+    debug_obj_close_handle,        /* close_handle */
     debug_obj_destroy              /* destroy */
 };
 
@@ -330,6 +332,17 @@ static void debug_obj_dump( struct object *obj, int verbose )
              debug_obj->event_queue.next, debug_obj->event_queue.prev );
 }
 
+static int debug_obj_close_handle( struct object *obj, struct process *process, obj_handle_t handle )
+{
+    struct debug_obj *debug_obj = (struct debug_obj *)obj;
+    if (obj->handle_count <= 1 && !obj->is_permanent)
+    {
+        debug_obj->deleting = 1;
+        if (debug_obj->sync) signal_sync( debug_obj->sync );
+    }
+    return 1;
+}
+
 static struct object *debug_obj_get_sync( struct object *obj )
 {
     struct debug_obj *debug_obj = (struct debug_obj *)obj;
@@ -368,8 +381,9 @@ static struct debug_obj *create_debug_obj( struct object *root, const struct uni
     {
         if (get_error() != STATUS_OBJECT_NAME_EXISTS)
         {
-            debug_obj->sync  = NULL;
-            debug_obj->flags = flags;
+            debug_obj->sync     = NULL;
+            debug_obj->flags    = flags;
+            debug_obj->deleting = 0;
             list_init( &debug_obj->event_queue );
 
             if (!(debug_obj->sync = create_internal_sync( 1, 0 )))
@@ -420,17 +434,39 @@ static int continue_debug_event( struct debug_obj *debug_obj, struct process *pr
             if (event->sender == thread)
             {
                 assert( event->sender->process->debug_event == event );
-                event->status = status;
+                event->status = (status == DBG_TERMINATE_THREAD || status == DBG_TERMINATE_PROCESS)
+                                ? DBG_CONTINUE : status;
                 event->state  = EVENT_CONTINUED;
                 signal_sync( (struct object *)event->sync );
                 unlink_event( debug_obj, event );
                 resume_process( process );
+                if (status == DBG_TERMINATE_THREAD)
+                {
+                    thread->exit_code = DBG_TERMINATE_THREAD;
+                    kill_thread( thread, 1 );
+                }
+                else if (status == DBG_TERMINATE_PROCESS)
+                {
+                    struct thread *t;
+                    grab_object( process );
+                    process->is_terminating = 1;
+                    process->exit_code = DBG_TERMINATE_PROCESS;
+                restart_term:
+                    LIST_FOR_EACH_ENTRY( t, &process->thread_list, struct thread, proc_entry )
+                    {
+                        t->exit_code = DBG_TERMINATE_PROCESS;
+                        if (t->state == TERMINATED) continue;
+                        kill_thread( t, 1 );
+                        goto restart_term;
+                    }
+                    release_object( process );
+                }
                 return 1;
             }
         }
     }
     /* not debugging this process, or no such event */
-    set_error( STATUS_ACCESS_DENIED );  /* FIXME */
+    set_error( STATUS_INVALID_PARAMETER );
     return 0;
 }
 
@@ -586,6 +622,13 @@ DECL_HANDLER(wait_debug_event)
 
     if (!(debug_obj = get_debug_obj( current->process, req->debug, DEBUG_READ_EVENT ))) return;
 
+    if (debug_obj->deleting)
+    {
+        set_error( STATUS_DEBUGGER_INACTIVE );
+        release_object( debug_obj );
+        return;
+    }
+
     if ((event = find_event_to_send( debug_obj )))
     {
         event->state = EVENT_SENT;
@@ -614,7 +657,9 @@ DECL_HANDLER(continue_debug_event)
     if (req->status != DBG_EXCEPTION_NOT_HANDLED &&
         req->status != DBG_EXCEPTION_HANDLED &&
         req->status != DBG_CONTINUE &&
-        req->status != DBG_REPLY_LATER)
+        req->status != DBG_REPLY_LATER &&
+        req->status != DBG_TERMINATE_THREAD &&
+        req->status != DBG_TERMINATE_PROCESS)
     {
         set_error( STATUS_INVALID_PARAMETER );
         return;
@@ -630,8 +675,10 @@ DECL_HANDLER(continue_debug_event)
             continue_debug_event( debug_obj, process, thread, req->status );
             release_object( thread );
         }
+        else set_error( STATUS_INVALID_PARAMETER );
         release_object( process );
     }
+    else set_error( STATUS_INVALID_PARAMETER );
     release_object( debug_obj );
 }
 
@@ -639,21 +686,41 @@ DECL_HANDLER(continue_debug_event)
 DECL_HANDLER(debug_process)
 {
     struct debug_obj *debug_obj;
-    struct process *process = get_process_from_handle( req->handle,
-                                            PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_SUSPEND_RESUME );
+    struct process *process = get_process_from_handle( req->handle, PROCESS_SUSPEND_RESUME );
 
     if (!process) return;
+    if (req->attach)
+    {
+        if (process == current->process)
+        {
+            set_error( STATUS_ACCESS_DENIED );
+            release_object( process );
+            return;
+        }
+        if (is_machine_64bit( process->machine ) && !is_machine_64bit( current->process->machine ))
+        {
+            set_error( STATUS_NOT_SUPPORTED );
+            release_object( process );
+            return;
+        }
+    }
     if ((debug_obj = get_debug_obj( current->process, req->debug, DEBUG_PROCESS_ASSIGN )))
     {
         if (req->attach)
         {
-            if (!process->debug_obj) debugger_attach( process, current, debug_obj );
-            else set_error( STATUS_ACCESS_DENIED );
+            if (debug_obj->deleting)
+                set_error( STATUS_DEBUGGER_INACTIVE );
+            else if (process->is_terminating || !process->running_threads || list_empty( &process->thread_list ))
+                set_error( STATUS_PROCESS_IS_TERMINATING );
+            else if (process->debug_obj)
+                set_error( STATUS_PORT_ALREADY_SET );
+            else
+                debugger_attach( process, current, debug_obj );
         }
         else
         {
             if (process->debug_obj == debug_obj) debugger_detach( process, debug_obj );
-            else set_error( STATUS_ACCESS_DENIED );
+            else set_error( STATUS_PORT_NOT_SET );
         }
         release_object( debug_obj );
     }
@@ -671,6 +738,7 @@ DECL_HANDLER(queue_exception_event)
         union debug_event_data data;
         struct debug_event *event;
         struct thread *thread = current;
+        int state_code = DbgExceptionStateChange;
 
         if ((req->len % sizeof(client_ptr_t)) != 0 ||
             req->len > get_req_data_size() ||
@@ -688,7 +756,12 @@ DECL_HANDLER(queue_exception_event)
         data.exception.nb_params = req->len / sizeof(client_ptr_t);
         memcpy( data.exception.params, get_req_data(), req->len );
 
-        if ((event = alloc_debug_event( thread, DbgExceptionStateChange, &data )))
+        if (req->code == STATUS_BREAKPOINT || req->code == STATUS_WX86_BREAKPOINT)
+            state_code = DbgBreakpointStateChange;
+        else if (req->code == STATUS_SINGLE_STEP || req->code == STATUS_WX86_SINGLE_STEP)
+            state_code = DbgSingleStepStateChange;
+
+        if ((event = alloc_debug_event( thread, state_code, &data )))
         {
             if ((reply->handle = alloc_handle( thread->process, event, SYNCHRONIZE, 0 )))
             {

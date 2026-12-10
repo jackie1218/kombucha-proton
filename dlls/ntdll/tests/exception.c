@@ -221,7 +221,8 @@ static void test_debugger_xstate(HANDLE thread, CONTEXT *ctx, enum debugger_stag
     CONTEXT *xctx;
     DWORD length;
     XSTATE *xs;
-    M128A *xmm;
+    M128A xmm_val;
+    void *xmm;
     BOOL bret;
 
     if (!pRtlGetEnabledExtendedFeatures || !pRtlGetEnabledExtendedFeatures(1 << XSTATE_AVX))
@@ -239,7 +240,7 @@ static void test_debugger_xstate(HANDLE thread, CONTEXT *ctx, enum debugger_stag
     memset(ymm, 0xcc, sizeof(*ymm));
 
     xmm = pLocateXStateFeature(xctx, XSTATE_LEGACY_SSE, &length);
-    ok(length == sizeof(*xmm) * (sizeof(void *) == 8 ? 16 : 8), "Got unexpected length %#lx.\n", length);
+    ok(length == sizeof(M128A) * (sizeof(void *) == 8 ? 16 : 8), "Got unexpected length %#lx.\n", length);
     ok(!!xmm, "Got zero xmm.\n");
     memset(xmm, 0xcc, length);
 
@@ -251,8 +252,9 @@ static void test_debugger_xstate(HANDLE thread, CONTEXT *ctx, enum debugger_stag
     ok((xs->Mask & 7) == 4 || broken(!xs->Mask) /* Win7 */,
             "Got unexpected xs->Mask %s.\n", wine_dbgstr_longlong(xs->Mask));
 
-    ok(xmm[0].Low == 0x200000001, "Got unexpected data %s.\n", wine_dbgstr_longlong(xmm[0].Low));
-    ok(xmm[0].High == 0x400000003, "Got unexpected data %s.\n", wine_dbgstr_longlong(xmm[0].High));
+    memcpy(&xmm_val, xmm, sizeof(xmm_val));
+    ok(xmm_val.Low == 0x200000001, "Got unexpected data %s.\n", wine_dbgstr_longlong(xmm_val.Low));
+    ok(xmm_val.High == 0x400000003, "Got unexpected data %s.\n", wine_dbgstr_longlong(xmm_val.High));
 
     ok(ymm->Ymm0.Low == 0x600000005 || broken(!xs->Mask && ymm->Ymm0.Low == 0xcccccccccccccccc) /* Win7 */,
             "Got unexpected data %s.\n", wine_dbgstr_longlong(ymm->Ymm0.Low));
@@ -262,8 +264,9 @@ static void test_debugger_xstate(HANDLE thread, CONTEXT *ctx, enum debugger_stag
     xmm = pLocateXStateFeature(ctx, XSTATE_LEGACY_SSE, &length);
     ok(!!xmm, "Got zero xmm.\n");
 
-    xmm[0].Low = 0x2828282828282828;
-    xmm[0].High = xmm[0].Low;
+    xmm_val.Low = 0x2828282828282828;
+    xmm_val.High = xmm_val.Low;
+    memcpy(xmm, &xmm_val, sizeof(xmm_val));
     ymm->Ymm0.Low = 0x4848484848484848;
     ymm->Ymm0.High = ymm->Ymm0.Low;
 
@@ -3038,7 +3041,7 @@ static DWORD WINAPI prot_fault_handler( EXCEPTION_RECORD *rec, ULONG64 frame,
             "es %#x does not match ss %#x\n", context->SegEs, context->SegSs );
         ok( context->SegGs == context->SegSs,
             "gs %#x does not match ss %#x\n", context->SegGs, context->SegSs );
-        todo_wine ok( context->SegFs && context->SegFs != context->SegSs,
+        ok( context->SegFs && context->SegFs != context->SegSs,
                       "got fs %#x\n", context->SegFs );
     }
 #endif
@@ -3349,7 +3352,6 @@ static void test_exceptions(void)
     /* test alignment exceptions */
     got_exception = 0;
     run_exception_test(align_check_handler, NULL, align_check_code, sizeof(align_check_code), 0);
-    todo_wine
     ok(got_exception == 1 || broken(got_exception == 2) /* win7 */, "got %d alignment faults, expected 1\n", got_exception);
 
     /* test direction flag */
@@ -4042,10 +4044,10 @@ static void test_debugger(DWORD cont_status, BOOL with_WaitForDebugEventEx)
                     ok( status == STATUS_SUCCESS, "NtSetContextThread failed with %lx\n", status );
                     status = pNtGetContextThread( pi.hThread, &ctx );
                     ok( status == STATUS_SUCCESS, "NtGetContextThread failed with %lx\n", status );
-                    todo_wine ok( ctx.SegSs == ss, "wrong ss %04x / %04x\n", ctx.SegSs, ss );
+                    ok( ctx.SegSs == ss, "wrong ss %04x / %04x\n", ctx.SegSs, ss );
                     ok( ctx.SegDs == ctx.SegSs, "wrong ds %04x / %04x\n", ctx.SegDs, ctx.SegSs );
                     ok( ctx.SegEs == ctx.SegSs, "wrong es %04x / %04x\n", ctx.SegEs, ctx.SegSs );
-                    todo_wine ok( ctx.SegFs != ctx.SegSs, "wrong fs %04x / %04x\n", ctx.SegFs, ctx.SegSs );
+                    ok( ctx.SegFs != ctx.SegSs, "wrong fs %04x / %04x\n", ctx.SegFs, ctx.SegSs );
                     ok( ctx.SegGs == ctx.SegSs, "wrong gs %04x / %04x\n", ctx.SegGs, ctx.SegSs );
                     check_context_exception_request( ctx.ContextFlags, TRUE );
                 }
@@ -12469,7 +12471,7 @@ static const BYTE call_func64_code[] =
 
 static NTSTATUS call_func64( ULONG64 func64, int nb_args, ULONG64 *args, void *code_mem )
 {
-    NTSTATUS (WINAPI *func)( ULONG64 func64, int nb_args, ULONG64 *args ) = code_mem;
+    NTSTATUS (CDECL *func)( ULONG64 func64, int nb_args, ULONG64 *args ) = code_mem;
 
     memcpy( code_mem, call_func64_code, sizeof(call_func64_code) );
     return func( func64, nb_args, args );
@@ -12754,6 +12756,252 @@ static void test_RtlAddVectoredExceptionHandler(void)
     pRtlRemoveVectoredExceptionHandler( vh );
     pRtlRemoveVectoredExceptionHandler( vh2 );
 }
+
+#if defined(__x86_64__) || defined(__i386__)
+static DWORD WINAPI k3_sleep_worker(void *param)
+{
+    WaitForSingleObject((HANDLE)param, 10000);
+    return 0;
+}
+
+static volatile DWORD k3_sigbus_count;
+static volatile DWORD k3_sigbus_code;
+static volatile DWORD k3_sigbus_nparams;
+static volatile ULONG_PTR k3_sigbus_info2;
+static ULONG_PTR k3_sigbus_fault_ip;
+
+static LONG CALLBACK k3_sigbus_veh(EXCEPTION_POINTERS *ep)
+{
+#ifdef __x86_64__
+    ULONG_PTR ip = ep->ContextRecord->Rip;
+#else
+    ULONG_PTR ip = ep->ContextRecord->Eip;
+#endif
+    if (ip == k3_sigbus_fault_ip)
+    {
+        k3_sigbus_count++;
+        k3_sigbus_code = ep->ExceptionRecord->ExceptionCode;
+        k3_sigbus_nparams = ep->ExceptionRecord->NumberParameters;
+        k3_sigbus_info2 = ep->ExceptionRecord->NumberParameters >= 3 ? ep->ExceptionRecord->ExceptionInformation[2] : 0;
+#ifdef __x86_64__
+        ep->ContextRecord->Rip += 2;
+#else
+        ep->ContextRecord->Eip += 2;
+#endif
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void test_k3_exception_context_conformance(void)
+{
+    NTSTATUS (WINAPI *pNtContinueExLocal)(CONTEXT *, KCONTINUE_ARGUMENT *);
+    NTSTATUS (WINAPI *pNtSetDebugFilterState)(ULONG, ULONG, BOOLEAN);
+    NTSTATUS (WINAPI *pNtTraceControl)(ULONG, PVOID, ULONG, PVOID, ULONG, PULONG);
+    char unaligned_ctx[sizeof(CONTEXT) + 32];
+    char unaligned_arg[sizeof(KCONTINUE_ARGUMENT) + 16];
+    KCONTINUE_ARGUMENT cont_arg;
+    CONTEXT ctx, orig_ctx;
+    HANDLE ev, thread;
+    NTSTATUS status;
+
+    pNtContinueExLocal = (void *)GetProcAddress(hntdll, "NtContinueEx");
+    pNtSetDebugFilterState = (void *)GetProcAddress(hntdll, "NtSetDebugFilterState");
+    pNtTraceControl = (void *)GetProcAddress(hntdll, "NtTraceControl");
+
+    /* Alignment checks on NtGetContextThread / NtSetContextThread */
+    memset(unaligned_ctx, 0, sizeof(unaligned_ctx));
+    ((CONTEXT *)(unaligned_ctx + 1))->ContextFlags = CONTEXT_CONTROL;
+    status = pNtGetContextThread(GetCurrentThread(), (CONTEXT *)(unaligned_ctx + 1));
+    ok(status == STATUS_DATATYPE_MISALIGNMENT, "misaligned NtGetContextThread got %#lx\n", status);
+    status = pNtSetContextThread(GetCurrentThread(), (CONTEXT *)(unaligned_ctx + 1));
+    ok(status == STATUS_DATATYPE_MISALIGNMENT, "misaligned NtSetContextThread got %#lx\n", status);
+
+#ifdef __x86_64__
+    /* CONTEXT_KERNEL_CET -> STATUS_NOT_SUPPORTED */
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.ContextFlags = CONTEXT_AMD64 | 0x00000080;
+    status = pNtGetContextThread(GetCurrentThread(), &ctx);
+    ok(status == STATUS_NOT_SUPPORTED, "CONTEXT_KERNEL_CET GetContext got %#lx\n", status);
+    status = pNtSetContextThread(GetCurrentThread(), &ctx);
+    ok(status == STATUS_NOT_SUPPORTED, "CONTEXT_KERNEL_CET SetContext got %#lx\n", status);
+#endif
+
+    /* Context sanitization on suspended worker thread */
+    ev = CreateEventA(NULL, TRUE, FALSE, NULL);
+    ok(ev != NULL, "CreateEvent failed\n");
+    thread = CreateThread(NULL, 0, k3_sleep_worker, ev, CREATE_SUSPENDED, NULL);
+    ok(thread != NULL, "CreateThread failed\n");
+
+    memset(&orig_ctx, 0, sizeof(orig_ctx));
+    orig_ctx.ContextFlags = CONTEXT_FULL | CONTEXT_DEBUG_REGISTERS;
+    status = pNtGetContextThread(thread, &orig_ctx);
+    ok(status == STATUS_SUCCESS, "GetContext suspended worker got %#lx\n", status);
+
+    /* Sanitize EFlags (strip AC/IOPL/NT/VM/VIF/VIP, force IF=1), ControlWord, DRs */
+    ctx = orig_ctx;
+    ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_DEBUG_REGISTERS;
+#ifdef __x86_64__
+    ctx.ContextFlags |= CONTEXT_FLOATING_POINT;
+    ctx.FltSave.ControlWord = 0xffff;
+    ctx.Dr0 = 0xffffffffdeadbeefULL;
+#else
+    ctx.Dr0 = 0x10000U;
+#endif
+    ctx.EFlags = 0x001f7000; /* VIP|VIF|AC|VM|RF|NT|IOPL, IF=0 */
+    ctx.Dr6 = 0xffff;
+    ctx.Dr7 = 0x00000001; /* L0 enabled */
+    status = pNtSetContextThread(thread, &ctx);
+    ok(status == STATUS_SUCCESS, "SetContext sanitized got %#lx\n", status);
+
+    memset(&ctx, 0xcc, sizeof(ctx));
+    ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_DEBUG_REGISTERS;
+#ifdef __x86_64__
+    ctx.ContextFlags |= CONTEXT_FLOATING_POINT;
+#endif
+    status = pNtGetContextThread(thread, &ctx);
+    ok(status == STATUS_SUCCESS, "GetContext after sanitize got %#lx\n", status);
+    ok((ctx.EFlags & 0x001e7000) == 0, "privileged EFlags not stripped: %#lx\n", ctx.EFlags);
+    ok((ctx.EFlags & 0x00000200) != 0, "IF not forced to 1: %#lx\n", ctx.EFlags);
+#ifdef __x86_64__
+    ok((ctx.FltSave.ControlWord & ~0x1f7f) == 0, "FltSave.ControlWord not masked: %#x\n", ctx.FltSave.ControlWord);
+    ok(ctx.Dr0 == 0, "kernel-range Dr0 not clamped to 0: %#Ix\n", (ULONG_PTR)ctx.Dr0);
+#else
+    ok(ctx.Dr0 == 0x10000U, "valid Dr0 not preserved: %#Ix\n", (ULONG_PTR)ctx.Dr0);
+#endif
+    ok(ctx.Dr6 == 0, "Dr6 not cleared: %#Ix\n", (ULONG_PTR)ctx.Dr6);
+    ok((ctx.Dr7 & 0x1) == 1, "Dr7 L0 not preserved: %#Ix\n", (ULONG_PTR)ctx.Dr7);
+
+    /* Disabled Dr7 hides all debug registers on NtGetContextThread */
+    ctx = orig_ctx;
+    ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+    ctx.Dr0 = 0x10000;
+    ctx.Dr1 = 0x20000;
+    ctx.Dr7 = 0;
+    status = pNtSetContextThread(thread, &ctx);
+    ok(status == STATUS_SUCCESS, "SetContext disabled DRs got %#lx\n", status);
+
+    memset(&ctx, 0xcc, sizeof(ctx));
+    ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+    status = pNtGetContextThread(thread, &ctx);
+    ok(status == STATUS_SUCCESS, "GetContext disabled DRs got %#lx\n", status);
+    ok(ctx.Dr0 == 0 && ctx.Dr1 == 0 && ctx.Dr2 == 0 && ctx.Dr3 == 0 && ctx.Dr6 == 0 && ctx.Dr7 == 0,
+       "disabled DRs not zeroed: dr0=%#Ix dr1=%#Ix dr7=%#Ix\n",
+       (ULONG_PTR)ctx.Dr0, (ULONG_PTR)ctx.Dr1, (ULONG_PTR)ctx.Dr7);
+
+    /* Restore and exit worker thread */
+    orig_ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_DEBUG_REGISTERS;
+    pNtSetContextThread(thread, &orig_ctx);
+    SetEvent(ev);
+    ResumeThread(thread);
+    WaitForSingleObject(thread, 5000);
+    CloseHandle(thread);
+    CloseHandle(ev);
+
+    /* NtContinueEx parameter and alignment validation */
+    if (pNtContinueExLocal)
+    {
+        memset(&ctx, 0, sizeof(ctx));
+        memset(&cont_arg, 0, sizeof(cont_arg));
+
+        status = pNtContinueExLocal((CONTEXT *)(unaligned_ctx + 1), &cont_arg);
+        ok(status == STATUS_DATATYPE_MISALIGNMENT, "NtContinueEx misaligned ctx got %#lx\n", status);
+
+        memset(unaligned_arg, 0, sizeof(unaligned_arg));
+        status = pNtContinueExLocal(&ctx, (KCONTINUE_ARGUMENT *)(unaligned_arg + 1));
+        ok(status == STATUS_DATATYPE_MISALIGNMENT, "NtContinueEx misaligned arg got %#lx\n", status);
+
+        cont_arg.ContinueType = 4;
+        status = pNtContinueExLocal(&ctx, &cont_arg);
+        ok(status == STATUS_INVALID_PARAMETER, "NtContinueEx ContinueType=4 got %#lx\n", status);
+
+        cont_arg.ContinueType = KCONTINUE_UNWIND;
+        cont_arg.ContinueFlags = 0x4;
+        status = pNtContinueExLocal(&ctx, &cont_arg);
+        ok(status == STATUS_INVALID_PARAMETER, "NtContinueEx ContinueFlags=4 got %#lx\n", status);
+
+        cont_arg.ContinueFlags = 0;
+        cont_arg.Reserved[0] = 1;
+        status = pNtContinueExLocal(&ctx, &cont_arg);
+        ok(status == STATUS_INVALID_PARAMETER, "NtContinueEx Reserved[0]!=0 got %#lx\n", status);
+    }
+
+    /* NtSetDebugFilterState & NtTraceControl validation */
+    if (pNtSetDebugFilterState)
+    {
+        status = pNtSetDebugFilterState(0, 0, TRUE);
+        ok(status == STATUS_PRIVILEGE_NOT_HELD || status == STATUS_SUCCESS,
+           "NtSetDebugFilterState got %#lx\n", status);
+    }
+    if (pNtTraceControl)
+    {
+        ULONG ret_len = 0;
+        status = pNtTraceControl(0, NULL, 0, NULL, 0, &ret_len);
+        ok(status == STATUS_INVALID_PARAMETER, "NtTraceControl(0) got %#lx\n", status);
+    }
+
+    /* SIGBUS -> 3-param STATUS_IN_PAGE_ERROR with ExceptionInformation[2] == STATUS_END_OF_FILE */
+    {
+        char tmp_dir[MAX_PATH], tmp_file[MAX_PATH];
+        BYTE page_data[8192];
+        DWORD written = 0;
+        HANDLE hf, hm;
+        BYTE *view;
+
+        GetTempPathA(sizeof(tmp_dir), tmp_dir);
+        GetTempFileNameA(tmp_dir, "k3b", 0, tmp_file);
+        hf = CreateFileA(tmp_file, GENERIC_READ | GENERIC_WRITE,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        ok(hf != INVALID_HANDLE_VALUE, "CreateFile failed %lu\n", GetLastError());
+        memset(page_data, 0x42, sizeof(page_data));
+        WriteFile(hf, page_data, sizeof(page_data), &written, NULL);
+        hm = CreateFileMappingA(hf, NULL, PAGE_READWRITE, 0, sizeof(page_data), NULL);
+        ok(hm != NULL, "CreateFileMapping failed %lu\n", GetLastError());
+        view = MapViewOfFile(hm, FILE_MAP_READ, 0, 0, sizeof(page_data));
+        ok(view != NULL, "MapViewOfFile failed %lu\n", GetLastError());
+
+        SetFilePointer(hf, 0, NULL, FILE_BEGIN);
+        if (SetEndOfFile(hf))
+        {
+            void *veh;
+#ifdef __x86_64__
+            static const BYTE stub[] = { 0x8a, 0x01, 0xc3 }; /* mov (%rcx), %al; ret */
+            BYTE (WINAPI *read_byte)(const void *) = (void *)code_mem;
+            memcpy(code_mem, stub, sizeof(stub));
+            k3_sigbus_fault_ip = (ULONG_PTR)code_mem;
+#else
+            static const BYTE stub[] = { 0x8b, 0x44, 0x24, 0x04, 0x8a, 0x00, 0xc3 }; /* mov 4(%esp),%eax; mov (%eax),%al; ret */
+            BYTE (__cdecl *read_byte)(const void *) = (void *)code_mem;
+            memcpy(code_mem, stub, sizeof(stub));
+            k3_sigbus_fault_ip = (ULONG_PTR)code_mem + 4;
+#endif
+            k3_sigbus_count = 0;
+            k3_sigbus_code = 0;
+            k3_sigbus_nparams = 0;
+            k3_sigbus_info2 = 0;
+            veh = pRtlAddVectoredExceptionHandler(1, k3_sigbus_veh);
+            read_byte(view + 4096);
+            pRtlRemoveVectoredExceptionHandler(veh);
+
+            ok(k3_sigbus_count == 1, "expected 1 SIGBUS fault, got %lu\n", k3_sigbus_count);
+            ok(k3_sigbus_code == STATUS_IN_PAGE_ERROR, "expected STATUS_IN_PAGE_ERROR, got %#lx\n", k3_sigbus_code);
+            ok(k3_sigbus_nparams == 3, "expected 3 params, got %lu\n", k3_sigbus_nparams);
+            ok(k3_sigbus_info2 == (ULONG_PTR)STATUS_END_OF_FILE,
+               "expected ExceptionInformation[2]==STATUS_END_OF_FILE, got %#Ix\n", k3_sigbus_info2);
+        }
+        else
+        {
+            skip("Cannot truncate mapped file on this platform (err=%lu)\n", GetLastError());
+        }
+
+        UnmapViewOfFile(view);
+        CloseHandle(hm);
+        CloseHandle(hf);
+        DeleteFileA(tmp_file);
+    }
+}
+#endif
 
 START_TEST(exception)
 {
@@ -13061,5 +13309,8 @@ START_TEST(exception)
     test_backtrace();
     test_context_exception_request();
     test_RtlAddVectoredExceptionHandler();
+#if defined(__x86_64__) || defined(__i386__)
+    test_k3_exception_context_conformance();
+#endif
     VirtualFree(code_mem, 0, MEM_RELEASE);
 }

@@ -981,6 +981,11 @@ static inline void leave_handler( ucontext_t *sigcontext )
 }
 
 
+static inline WORD canonical_fs_sel( const struct amd64_thread_data *amd64_data )
+{
+    return (amd64_data && amd64_data->fs) ? amd64_data->fs : 0x53;
+}
+
 /***********************************************************************
  *           save_context
  *
@@ -988,6 +993,7 @@ static inline void leave_handler( ucontext_t *sigcontext )
  */
 static void save_context( struct xcontext *xcontext, const ucontext_t *sigcontext )
 {
+    struct amd64_thread_data *amd64_data = amd64_thread_data();
     CONTEXT *context = &xcontext->c;
 
     context->ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_SEGMENTS | CONTEXT_DEBUG_REGISTERS;
@@ -1009,18 +1015,30 @@ static void save_context( struct xcontext *xcontext, const ucontext_t *sigcontex
     context->R15    = R15_sig(sigcontext);
     context->Rip    = RIP_sig(sigcontext);
     context->SegCs  = CS_sig(sigcontext);
-    context->SegFs  = FS_sig(sigcontext);
+    context->SegFs  = FS_sig(sigcontext) ? FS_sig(sigcontext) : canonical_fs_sel( amd64_data );
     context->EFlags = EFL_sig(sigcontext);
     context->SegDs  = ds64_sel;
     context->SegEs  = ds64_sel;
     context->SegGs  = ds64_sel;
     context->SegSs  = ds64_sel;
-    context->Dr0    = amd64_thread_data()->dr0;
-    context->Dr1    = amd64_thread_data()->dr1;
-    context->Dr2    = amd64_thread_data()->dr2;
-    context->Dr3    = amd64_thread_data()->dr3;
-    context->Dr6    = amd64_thread_data()->dr6;
-    context->Dr7    = amd64_thread_data()->dr7;
+    if (amd64_data && (amd64_data->dr7 & 0x0355))
+    {
+        context->Dr0 = amd64_data->dr0;
+        context->Dr1 = amd64_data->dr1;
+        context->Dr2 = amd64_data->dr2;
+        context->Dr3 = amd64_data->dr3;
+        context->Dr6 = amd64_data->dr6;
+        context->Dr7 = amd64_data->dr7;
+    }
+    else
+    {
+        context->Dr0 = 0;
+        context->Dr1 = 0;
+        context->Dr2 = 0;
+        context->Dr3 = 0;
+        context->Dr6 = 0;
+        context->Dr7 = 0;
+    }
     if (FPU_sig(sigcontext))
     {
         XSAVE_AREA_HEADER *xs;
@@ -1128,43 +1146,137 @@ void *get_wow_context( CONTEXT *context )
 }
 
 
-/***********************************************************************
- *              NtSetContextThread  (NTDLL.@)
- *              ZwSetContextThread  (NTDLL.@)
- */
-NTSTATUS WINAPI NtSetContextThread( HANDLE handle, const CONTEXT *context )
+static DWORD hw_mxcsr_mask = 0x0000ffbf;
+
+static void sanitize_x64_context( CONTEXT *dst, const CONTEXT *src, DWORD flags )
+{
+    *dst = *src;
+    if (flags & CONTEXT_CONTROL)
+    {
+        DWORD eflags = (src->EFlags & 0x00210dd5) | 0x00000200;
+        WORD seg_cs = (cs32_sel && src->SegCs == cs32_sel) ? cs32_sel : cs64_sel;
+        ULONG64 rip = src->Rip;
+
+        if (seg_cs == cs64_sel)
+            rip = (ULONG64)(((LONG64)(rip << 16)) >> 16);
+        else
+            rip &= 0xffffffffULL;
+
+        dst->EFlags = eflags;
+        dst->SegSs  = ds64_sel;
+        dst->SegCs  = seg_cs;
+        dst->Rip    = rip;
+    }
+    if (flags & CONTEXT_FLOATING_POINT)
+    {
+        dst->MxCsr = src->MxCsr & hw_mxcsr_mask;
+        dst->FltSave.MxCsr = dst->MxCsr;
+        dst->FltSave.MxCsr_Mask = hw_mxcsr_mask;
+        dst->FltSave.ControlWord = src->FltSave.ControlWord & 0x1f7f;
+    }
+    if (flags & CONTEXT_DEBUG_REGISTERS)
+    {
+        dst->Dr0 = (src->Dr0 > 0x00007ffffffeffffULL) ? 0 : src->Dr0;
+        dst->Dr1 = (src->Dr1 > 0x00007ffffffeffffULL) ? 0 : src->Dr1;
+        dst->Dr2 = (src->Dr2 > 0x00007ffffffeffffULL) ? 0 : src->Dr2;
+        dst->Dr3 = (src->Dr3 > 0x00007ffffffeffffULL) ? 0 : src->Dr3;
+        dst->Dr6 = 0;
+        dst->Dr7 = src->Dr7 & 0xffff0355ULL;
+    }
+}
+
+static NTSTATUS set_context_thread_internal( HANDLE handle, const CONTEXT *context, BOOL probe )
 {
     NTSTATUS ret = STATUS_SUCCESS;
-    DWORD flags = context->ContextFlags & ~CONTEXT_AMD64;
+    DWORD flags;
     BOOL self = (handle == GetCurrentThread());
     struct syscall_frame *frame = get_syscall_frame();
+    struct amd64_thread_data *amd64_data = amd64_thread_data();
+    CONTEXT sanitized;
+    const char *xs_src = NULL;
+    ULONG xs_len = 0;
+
+    if (probe)
+    {
+        if (!context) return STATUS_ACCESS_VIOLATION;
+        if ((ULONG_PTR)context & 0xf) return STATUS_DATATYPE_MISALIGNMENT;
+        if (!virtual_check_buffer_for_read( context, sizeof(*context) ))
+            return STATUS_ACCESS_VIOLATION;
+    }
+
+    flags = context->ContextFlags & ~CONTEXT_AMD64;
+    if (flags & 0x00000080) /* CONTEXT_KERNEL_CET */
+        return STATUS_NOT_SUPPORTED;
+    if ((flags & CONTEXT_XSTATE) && !xstate_extended_features)
+        return STATUS_NOT_SUPPORTED;
+
+    if (self && !frame) return STATUS_ACCESS_DENIED;
+
+    /* Per Windows x64 ABI, NtSetContextThread ignores CONTEXT_SEGMENTS */
+    flags &= ~CONTEXT_SEGMENTS;
 
     if ((flags & CONTEXT_XSTATE) && xstate_extended_features)
     {
-        CONTEXT_EX *context_ex = (CONTEXT_EX *)(context + 1);
-        XSAVE_AREA_HEADER *xs = (XSAVE_AREA_HEADER *)((char *)context_ex + context_ex->XState.Offset);
+        const CONTEXT_EX *orig_ex = (const CONTEXT_EX *)(context + 1);
+        const XSAVE_AREA_HEADER *xs;
+        LONG xs_off;
 
-        if (context_ex->XState.Length < sizeof(XSAVE_AREA_HEADER) ||
-            context_ex->XState.Length > xstate_size)
+        if (probe && !virtual_check_buffer_for_read( orig_ex, sizeof(*orig_ex) ))
+            return STATUS_ACCESS_VIOLATION;
+        xs_off = orig_ex->XState.Offset;
+        xs_len = orig_ex->XState.Length;
+        if (xs_len < sizeof(XSAVE_AREA_HEADER) || xs_len > xstate_size)
             return STATUS_INVALID_PARAMETER;
+        xs_src = (const char *)orig_ex + xs_off;
+        if (probe && !virtual_check_buffer_for_read( xs_src, xs_len ))
+            return STATUS_ACCESS_VIOLATION;
+        xs = (const XSAVE_AREA_HEADER *)xs_src;
         if ((xs->Mask & xstate_extended_features)
-            && (context_ex->XState.Length < xstate_get_size( xs->CompactionMask, xs->Mask )))
+            && (xs_len < xstate_get_size( xs->CompactionMask, xs->Mask )))
             return STATUS_BUFFER_OVERFLOW;
     }
     else flags &= ~CONTEXT_XSTATE;
 
+    sanitize_x64_context( &sanitized, context, flags );
+    sanitized.ContextFlags = CONTEXT_AMD64 | flags;
+
     /* debug registers require a server call */
     if (self && (flags & CONTEXT_DEBUG_REGISTERS))
-        self = (amd64_thread_data()->dr0 == context->Dr0 &&
-                amd64_thread_data()->dr1 == context->Dr1 &&
-                amd64_thread_data()->dr2 == context->Dr2 &&
-                amd64_thread_data()->dr3 == context->Dr3 &&
-                amd64_thread_data()->dr6 == context->Dr6 &&
-                amd64_thread_data()->dr7 == context->Dr7);
+        self = (amd64_data->dr0 == sanitized.Dr0 &&
+                amd64_data->dr1 == sanitized.Dr1 &&
+                amd64_data->dr2 == sanitized.Dr2 &&
+                amd64_data->dr3 == sanitized.Dr3 &&
+                amd64_data->dr6 == sanitized.Dr6 &&
+                amd64_data->dr7 == sanitized.Dr7);
 
     if (!self)
     {
-        ret = set_thread_context( handle, context, &self, IMAGE_FILE_MACHINE_AMD64 );
+        if (flags & CONTEXT_XSTATE)
+        {
+            size_t total = sizeof(CONTEXT) + sizeof(CONTEXT_EX) + 64 + xs_len;
+            char *buf = malloc( total );
+            if (!buf) return STATUS_NO_MEMORY;
+            {
+                CONTEXT *c = (CONTEXT *)buf;
+                CONTEXT_EX *ex = (CONTEXT_EX *)(c + 1);
+                char *xs_dst = (char *)(((ULONG_PTR)(ex + 1) + 63) & ~63);
+                *c = sanitized;
+                memset( ex, 0, sizeof(*ex) );
+                ex->Legacy.Offset = -(LONG)sizeof(CONTEXT);
+                ex->Legacy.Length = sizeof(CONTEXT);
+                ex->XState.Offset = (LONG)(xs_dst - (char *)ex);
+                ex->XState.Length = xs_len;
+                ex->All.Offset = ex->Legacy.Offset;
+                ex->All.Length = (ULONG)((xs_dst + xs_len) - (char *)c);
+                memcpy( xs_dst, xs_src, xs_len );
+                ret = set_thread_context( handle, c, &self, IMAGE_FILE_MACHINE_AMD64 );
+            }
+            free( buf );
+        }
+        else
+        {
+            ret = set_thread_context( handle, &sanitized, &self, IMAGE_FILE_MACHINE_AMD64 );
+        }
 #ifdef __APPLE__
         if ((flags & CONTEXT_DEBUG_REGISTERS) && (ret == STATUS_UNSUCCESSFUL))
             WARN_(seh)( "Setting debug registers is not supported under Rosetta\n" );
@@ -1172,49 +1284,63 @@ NTSTATUS WINAPI NtSetContextThread( HANDLE handle, const CONTEXT *context )
         if (ret || !self) return ret;
         if (flags & CONTEXT_DEBUG_REGISTERS)
         {
-            amd64_thread_data()->dr0 = context->Dr0;
-            amd64_thread_data()->dr1 = context->Dr1;
-            amd64_thread_data()->dr2 = context->Dr2;
-            amd64_thread_data()->dr3 = context->Dr3;
-            amd64_thread_data()->dr6 = context->Dr6;
-            amd64_thread_data()->dr7 = context->Dr7;
+            if (sanitized.Dr7 & 0x0355)
+            {
+                amd64_data->dr0 = sanitized.Dr0;
+                amd64_data->dr1 = sanitized.Dr1;
+                amd64_data->dr2 = sanitized.Dr2;
+                amd64_data->dr3 = sanitized.Dr3;
+                amd64_data->dr6 = sanitized.Dr6;
+                amd64_data->dr7 = sanitized.Dr7;
+            }
+            else
+            {
+                amd64_data->dr0 = 0;
+                amd64_data->dr1 = 0;
+                amd64_data->dr2 = 0;
+                amd64_data->dr3 = 0;
+                amd64_data->dr6 = 0;
+                amd64_data->dr7 = 0;
+            }
         }
     }
 
     if (flags & CONTEXT_INTEGER)
     {
-        frame->rax = context->Rax;
-        frame->rbx = context->Rbx;
-        frame->rcx = context->Rcx;
-        frame->rdx = context->Rdx;
-        frame->rbp = context->Rbp;
-        frame->rsi = context->Rsi;
-        frame->rdi = context->Rdi;
-        frame->r8  = context->R8;
-        frame->r9  = context->R9;
-        frame->r10 = context->R10;
-        frame->r11 = context->R11;
-        frame->r12 = context->R12;
-        frame->r13 = context->R13;
-        frame->r14 = context->R14;
-        frame->r15 = context->R15;
+        frame->rax = sanitized.Rax;
+        frame->rbx = sanitized.Rbx;
+        frame->rcx = sanitized.Rcx;
+        frame->rdx = sanitized.Rdx;
+        frame->rbp = sanitized.Rbp;
+        frame->rsi = sanitized.Rsi;
+        frame->rdi = sanitized.Rdi;
+        frame->r8  = sanitized.R8;
+        frame->r9  = sanitized.R9;
+        frame->r10 = sanitized.R10;
+        frame->r11 = sanitized.R11;
+        frame->r12 = sanitized.R12;
+        frame->r13 = sanitized.R13;
+        frame->r14 = sanitized.R14;
+        frame->r15 = sanitized.R15;
     }
     if (flags & CONTEXT_CONTROL)
     {
-        frame->rsp    = context->Rsp;
-        frame->rip    = context->Rip;
-        frame->eflags = context->EFlags;
+        frame->rsp    = sanitized.Rsp;
+        frame->rip    = sanitized.Rip;
+        frame->eflags = sanitized.EFlags;
+        frame->cs     = cs64_sel;
+        frame->ss     = ds64_sel;
     }
     if (flags & CONTEXT_FLOATING_POINT)
     {
-        frame->xsave = context->FltSave;
-        frame->xsave.MxCsr = context->MxCsr;
+        frame->xsave = sanitized.FltSave;
+        frame->xsave.MxCsr = sanitized.MxCsr;
+        frame->xsave.MxCsr_Mask = hw_mxcsr_mask;
         frame->xstate.Mask |= XSTATE_MASK_LEGACY;
     }
     if (flags & CONTEXT_XSTATE)
     {
-        CONTEXT_EX *context_ex = (CONTEXT_EX *)(context + 1);
-        XSAVE_AREA_HEADER *xs = (XSAVE_AREA_HEADER *)((char *)context_ex + context_ex->XState.Offset);
+        XSAVE_AREA_HEADER *xs = (XSAVE_AREA_HEADER *)xs_src;
         UINT64 mask = frame->xstate.Mask;
 
         if (user_shared_data->XState.CompactionEnabled)
@@ -1227,29 +1353,64 @@ NTSTATUS WINAPI NtSetContextThread( HANDLE handle, const CONTEXT *context )
     return STATUS_SUCCESS;
 }
 
-
 /***********************************************************************
- *              NtGetContextThread  (NTDLL.@)
- *              ZwGetContextThread  (NTDLL.@)
+ *              NtSetContextThread  (NTDLL.@)
+ *              ZwSetContextThread  (NTDLL.@)
  */
-NTSTATUS WINAPI NtGetContextThread( HANDLE handle, CONTEXT *context )
+NTSTATUS WINAPI NtSetContextThread( HANDLE handle, const CONTEXT *context )
+{
+    return set_context_thread_internal( handle, context, TRUE );
+}
+
+
+static NTSTATUS get_context_thread_internal( HANDLE handle, CONTEXT *context, BOOL probe )
 {
     struct syscall_frame *frame = get_syscall_frame();
-    DWORD needed_flags = context->ContextFlags & ~CONTEXT_AMD64;
+    struct amd64_thread_data *amd64_data = amd64_thread_data();
+    DWORD needed_flags;
     BOOL use_cached_debug_regs = FALSE;
     BOOL self = (handle == GetCurrentThread());
 
-    if (self && needed_flags & CONTEXT_DEBUG_REGISTERS)
+    if (probe)
+    {
+        if (!context) return STATUS_ACCESS_VIOLATION;
+        if ((ULONG_PTR)context & 0xf) return STATUS_DATATYPE_MISALIGNMENT;
+        if (!virtual_check_buffer_for_write( context, sizeof(*context) ))
+            return STATUS_ACCESS_VIOLATION;
+    }
+
+    needed_flags = context->ContextFlags & ~CONTEXT_AMD64;
+    if (needed_flags & 0x00000080) /* CONTEXT_KERNEL_CET */
+        return STATUS_NOT_SUPPORTED;
+    if ((needed_flags & CONTEXT_XSTATE) && !xstate_extended_features)
+        return STATUS_NOT_SUPPORTED;
+
+    if (self && !frame) return STATUS_ACCESS_DENIED;
+
+    if (self && (needed_flags & CONTEXT_DEBUG_REGISTERS))
     {
         /* debug registers require a server call if hw breakpoints are enabled */
-        if (amd64_thread_data()->dr7 & 0xff) self = FALSE;
+        if (amd64_data->dr7 & 0x0355) self = FALSE;
         else use_cached_debug_regs = TRUE;
     }
 
     if (!self)
     {
         NTSTATUS ret = get_thread_context( handle, context, &self, IMAGE_FILE_MACHINE_AMD64 );
-        if (ret || !self) return ret;
+        if (ret) return ret;
+        if (!self)
+        {
+            if ((needed_flags & CONTEXT_DEBUG_REGISTERS) && !(context->Dr7 & 0x0355))
+            {
+                context->Dr0 = 0;
+                context->Dr1 = 0;
+                context->Dr2 = 0;
+                context->Dr3 = 0;
+                context->Dr6 = 0;
+                context->Dr7 = 0;
+            }
+            return STATUS_SUCCESS;
+        }
     }
 
     if (needed_flags & CONTEXT_INTEGER)
@@ -1290,6 +1451,8 @@ NTSTATUS WINAPI NtGetContextThread( HANDLE handle, CONTEXT *context )
     }
     if (needed_flags & CONTEXT_FLOATING_POINT)
     {
+        if (frame->xstate.Mask & xstate_extended_features)
+            frame->restore_flags |= CONTEXT_XSTATE;
         if (!user_shared_data->XState.CompactionEnabled ||
             (frame->xstate.Mask & XSTATE_MASK_LEGACY_FLOATING_POINT))
         {
@@ -1352,34 +1515,65 @@ NTSTATUS WINAPI NtGetContextThread( HANDLE handle, CONTEXT *context )
             if (context_ex->XState.Length < xstate_get_size( xstate->CompactionMask, xstate->Mask ))
                 return STATUS_BUFFER_OVERFLOW;
             copy_xstate( xstate, &frame->xstate, xstate->Mask );
-            /* copy_xstate may use avx in memcpy, restore xstate not to break the tests. */
-            frame->restore_flags |= CONTEXT_XSTATE;
         }
+        /* memcpy in NtGetContextThread / copy_xstate may use AVX and vzeroupper; restore xstate. */
+        if (frame->xstate.Mask & xstate_extended_features)
+            frame->restore_flags |= CONTEXT_XSTATE;
     }
     if (context->ContextFlags & (CONTEXT_DEBUG_REGISTERS & ~CONTEXT_AMD64))
     {
         if (use_cached_debug_regs)
         {
-            context->Dr0 = amd64_thread_data()->dr0;
-            context->Dr1 = amd64_thread_data()->dr1;
-            context->Dr2 = amd64_thread_data()->dr2;
-            context->Dr3 = amd64_thread_data()->dr3;
-            context->Dr6 = amd64_thread_data()->dr6;
-            context->Dr7 = amd64_thread_data()->dr7;
+            if (amd64_data->dr7 & 0x0355)
+            {
+                context->Dr0 = amd64_data->dr0;
+                context->Dr1 = amd64_data->dr1;
+                context->Dr2 = amd64_data->dr2;
+                context->Dr3 = amd64_data->dr3;
+                context->Dr6 = amd64_data->dr6;
+                context->Dr7 = amd64_data->dr7;
+            }
+            else
+            {
+                context->Dr0 = 0;
+                context->Dr1 = 0;
+                context->Dr2 = 0;
+                context->Dr3 = 0;
+                context->Dr6 = 0;
+                context->Dr7 = 0;
+            }
         }
         else
         {
+            if (!(context->Dr7 & 0x0355))
+            {
+                context->Dr0 = 0;
+                context->Dr1 = 0;
+                context->Dr2 = 0;
+                context->Dr3 = 0;
+                context->Dr6 = 0;
+                context->Dr7 = 0;
+            }
             /* update the cached version of the debug registers */
-            amd64_thread_data()->dr0 = context->Dr0;
-            amd64_thread_data()->dr1 = context->Dr1;
-            amd64_thread_data()->dr2 = context->Dr2;
-            amd64_thread_data()->dr3 = context->Dr3;
-            amd64_thread_data()->dr6 = context->Dr6;
-            amd64_thread_data()->dr7 = context->Dr7;
+            amd64_data->dr0 = context->Dr0;
+            amd64_data->dr1 = context->Dr1;
+            amd64_data->dr2 = context->Dr2;
+            amd64_data->dr3 = context->Dr3;
+            amd64_data->dr6 = context->Dr6;
+            amd64_data->dr7 = context->Dr7;
         }
     }
     set_context_exception_reporting_flags( &context->ContextFlags, CONTEXT_SERVICE_ACTIVE );
     return STATUS_SUCCESS;
+}
+
+/***********************************************************************
+ *              NtGetContextThread  (NTDLL.@)
+ *              ZwGetContextThread  (NTDLL.@)
+ */
+NTSTATUS WINAPI NtGetContextThread( HANDLE handle, CONTEXT *context )
+{
+    return get_context_thread_internal( handle, context, TRUE );
 }
 
 
@@ -1390,33 +1584,121 @@ NTSTATUS set_thread_wow64_context( HANDLE handle, const void *ctx, ULONG size )
 {
     BOOL self = (handle == GetCurrentThread());
     struct syscall_frame *frame = get_syscall_frame();
-    I386_CONTEXT *wow_frame;
+    struct amd64_thread_data *amd64_data = amd64_thread_data();
+    I386_CONTEXT *wow_frame, sanitized;
     const I386_CONTEXT *context = ctx;
-    DWORD flags = context->ContextFlags & ~CONTEXT_i386;
+    const char *xs_src = NULL;
+    ULONG xs_len = 0;
+    DWORD flags;
 
     if (size != sizeof(I386_CONTEXT)) return STATUS_INFO_LENGTH_MISMATCH;
+    if (!context) return STATUS_ACCESS_VIOLATION;
+    if ((ULONG_PTR)context & 3) return STATUS_DATATYPE_MISALIGNMENT;
+    if (!virtual_check_buffer_for_read( context, sizeof(*context) ))
+        return STATUS_ACCESS_VIOLATION;
+    if (self && !frame) return STATUS_ACCESS_DENIED;
+
+    flags = context->ContextFlags & ~CONTEXT_i386;
+    if ((flags & CONTEXT_I386_XSTATE) && !xstate_extended_features)
+        return STATUS_NOT_SUPPORTED;
+
+    if ((flags & CONTEXT_I386_XSTATE) && xstate_extended_features)
+    {
+        const CONTEXT_EX *orig_ex = (const CONTEXT_EX *)(context + 1);
+        const XSAVE_AREA_HEADER *xs;
+        LONG xs_off;
+
+        if (!virtual_check_buffer_for_read( orig_ex, sizeof(*orig_ex) ))
+            return STATUS_ACCESS_VIOLATION;
+        xs_off = orig_ex->XState.Offset;
+        xs_len = orig_ex->XState.Length;
+        if (xs_len < sizeof(XSAVE_AREA_HEADER) || xs_len > xstate_size)
+            return STATUS_INVALID_PARAMETER;
+        xs_src = (const char *)orig_ex + xs_off;
+        if (!virtual_check_buffer_for_read( xs_src, xs_len ))
+            return STATUS_ACCESS_VIOLATION;
+        xs = (const XSAVE_AREA_HEADER *)xs_src;
+        if ((xs->Mask & xstate_extended_features)
+            && (xs_len < xstate_get_size( xs->CompactionMask, xs->Mask )))
+            return STATUS_BUFFER_OVERFLOW;
+    }
+
+    sanitized = *context;
+    if (flags & CONTEXT_I386_CONTROL)
+        sanitized.EFlags = (context->EFlags & 0x00210dd5) | 0x00000200;
+    if (flags & CONTEXT_I386_EXTENDED_REGISTERS)
+    {
+        XSAVE_FORMAT *fx = (XSAVE_FORMAT *)sanitized.ExtendedRegisters;
+        fx->MxCsr &= hw_mxcsr_mask;
+        fx->MxCsr_Mask = hw_mxcsr_mask;
+        fx->ControlWord &= 0x1f7f;
+    }
+    if (flags & CONTEXT_I386_DEBUG_REGISTERS)
+    {
+        /* On 64-bit WoW64, LAA 32-bit apps validly address 0x80000000..0xFFFEFFFF (all < 0x7FFFFFFEFFFF). */
+        sanitized.Dr6 = 0;
+        sanitized.Dr7 = context->Dr7 & 0xffff0355U;
+    }
 
     /* debug registers require a server call */
     if (self && (flags & CONTEXT_I386_DEBUG_REGISTERS))
-        self = (amd64_thread_data()->dr0 == context->Dr0 &&
-                amd64_thread_data()->dr1 == context->Dr1 &&
-                amd64_thread_data()->dr2 == context->Dr2 &&
-                amd64_thread_data()->dr3 == context->Dr3 &&
-                amd64_thread_data()->dr6 == context->Dr6 &&
-                amd64_thread_data()->dr7 == context->Dr7);
+        self = (amd64_data->dr0 == sanitized.Dr0 &&
+                amd64_data->dr1 == sanitized.Dr1 &&
+                amd64_data->dr2 == sanitized.Dr2 &&
+                amd64_data->dr3 == sanitized.Dr3 &&
+                amd64_data->dr6 == sanitized.Dr6 &&
+                amd64_data->dr7 == sanitized.Dr7);
 
     if (!self)
     {
-        NTSTATUS ret = set_thread_context( handle, context, &self, IMAGE_FILE_MACHINE_I386 );
+        NTSTATUS ret;
+        if (flags & CONTEXT_I386_XSTATE)
+        {
+            size_t total = sizeof(I386_CONTEXT) + sizeof(CONTEXT_EX) + 64 + xs_len;
+            char *buf = malloc( total );
+            if (!buf) return STATUS_NO_MEMORY;
+            {
+                I386_CONTEXT *c = (I386_CONTEXT *)buf;
+                CONTEXT_EX *ex = (CONTEXT_EX *)(c + 1);
+                char *xs_dst = (char *)(((ULONG_PTR)(ex + 1) + 63) & ~63);
+                *c = sanitized;
+                memset( ex, 0, sizeof(*ex) );
+                ex->Legacy.Offset = -(LONG)sizeof(I386_CONTEXT);
+                ex->Legacy.Length = sizeof(I386_CONTEXT);
+                ex->XState.Offset = (LONG)(xs_dst - (char *)ex);
+                ex->XState.Length = xs_len;
+                ex->All.Offset = ex->Legacy.Offset;
+                ex->All.Length = (ULONG)((xs_dst + xs_len) - (char *)c);
+                memcpy( xs_dst, xs_src, xs_len );
+                ret = set_thread_context( handle, c, &self, IMAGE_FILE_MACHINE_I386 );
+            }
+            free( buf );
+        }
+        else
+        {
+            ret = set_thread_context( handle, &sanitized, &self, IMAGE_FILE_MACHINE_I386 );
+        }
         if (ret || !self) return ret;
         if (flags & CONTEXT_I386_DEBUG_REGISTERS)
         {
-            amd64_thread_data()->dr0 = context->Dr0;
-            amd64_thread_data()->dr1 = context->Dr1;
-            amd64_thread_data()->dr2 = context->Dr2;
-            amd64_thread_data()->dr3 = context->Dr3;
-            amd64_thread_data()->dr6 = context->Dr6;
-            amd64_thread_data()->dr7 = context->Dr7;
+            if (sanitized.Dr7 & 0x0355)
+            {
+                amd64_data->dr0 = sanitized.Dr0;
+                amd64_data->dr1 = sanitized.Dr1;
+                amd64_data->dr2 = sanitized.Dr2;
+                amd64_data->dr3 = sanitized.Dr3;
+                amd64_data->dr6 = sanitized.Dr6;
+                amd64_data->dr7 = sanitized.Dr7;
+            }
+            else
+            {
+                amd64_data->dr0 = 0;
+                amd64_data->dr1 = 0;
+                amd64_data->dr2 = 0;
+                amd64_data->dr3 = 0;
+                amd64_data->dr6 = 0;
+                amd64_data->dr7 = 0;
+            }
         }
         if (!(flags & ~CONTEXT_I386_DEBUG_REGISTERS)) return ret;
     }
@@ -1425,55 +1707,55 @@ NTSTATUS set_thread_wow64_context( HANDLE handle, const void *ctx, ULONG size )
 
     if (flags & CONTEXT_I386_INTEGER)
     {
-        wow_frame->Eax = context->Eax;
-        wow_frame->Ebx = context->Ebx;
-        wow_frame->Ecx = context->Ecx;
-        wow_frame->Edx = context->Edx;
-        wow_frame->Esi = context->Esi;
-        wow_frame->Edi = context->Edi;
+        wow_frame->Eax = sanitized.Eax;
+        wow_frame->Ebx = sanitized.Ebx;
+        wow_frame->Ecx = sanitized.Ecx;
+        wow_frame->Edx = sanitized.Edx;
+        wow_frame->Esi = sanitized.Esi;
+        wow_frame->Edi = sanitized.Edi;
     }
     if (flags & CONTEXT_I386_CONTROL)
     {
         WOW64_CPURESERVED *cpu = NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED];
 
-        wow_frame->Esp    = context->Esp;
-        wow_frame->Ebp    = context->Ebp;
-        wow_frame->Eip    = context->Eip;
-        wow_frame->EFlags = context->EFlags;
-        wow_frame->SegCs  = context->SegCs;
-        wow_frame->SegSs  = context->SegSs;
+        wow_frame->Esp    = sanitized.Esp;
+        wow_frame->Ebp    = sanitized.Ebp;
+        wow_frame->Eip    = sanitized.Eip;
+        wow_frame->EFlags = sanitized.EFlags;
+        wow_frame->SegCs  = sanitized.SegCs;
+        wow_frame->SegSs  = sanitized.SegSs;
         cpu->Flags |= WOW64_CPURESERVED_FLAG_RESET_STATE;
     }
     if (flags & CONTEXT_I386_SEGMENTS)
     {
         wow_frame->SegDs = ds64_sel;
         wow_frame->SegEs = ds64_sel;
-        wow_frame->SegFs = amd64_thread_data()->fs;
+        wow_frame->SegFs = canonical_fs_sel( amd64_data );
         wow_frame->SegGs = ds64_sel;
     }
     if (flags & CONTEXT_I386_DEBUG_REGISTERS)
     {
-        wow_frame->Dr0 = context->Dr0;
-        wow_frame->Dr1 = context->Dr1;
-        wow_frame->Dr2 = context->Dr2;
-        wow_frame->Dr3 = context->Dr3;
-        wow_frame->Dr6 = context->Dr6;
-        wow_frame->Dr7 = context->Dr7;
+        wow_frame->Dr0 = sanitized.Dr0;
+        wow_frame->Dr1 = sanitized.Dr1;
+        wow_frame->Dr2 = sanitized.Dr2;
+        wow_frame->Dr3 = sanitized.Dr3;
+        wow_frame->Dr6 = sanitized.Dr6;
+        wow_frame->Dr7 = sanitized.Dr7;
     }
     if (flags & CONTEXT_I386_EXTENDED_REGISTERS)
     {
-        memcpy( &frame->xsave, context->ExtendedRegisters, sizeof(frame->xsave) );
+        memcpy( &frame->xsave, sanitized.ExtendedRegisters, sizeof(frame->xsave) );
         frame->restore_flags |= CONTEXT_FLOATING_POINT;
     }
     else if (flags & CONTEXT_I386_FLOATING_POINT)
     {
-        fpu_to_fpux( &frame->xsave, &context->FloatSave );
+        fpu_to_fpux( &frame->xsave, &sanitized.FloatSave );
+        frame->xsave.ControlWord &= 0x1f7f;
         frame->restore_flags |= CONTEXT_FLOATING_POINT;
     }
     if (flags & CONTEXT_I386_XSTATE)
     {
-        CONTEXT_EX *context_ex = (CONTEXT_EX *)(context + 1);
-        XSAVE_AREA_HEADER *xs = (XSAVE_AREA_HEADER *)((char *)context_ex + context_ex->XState.Offset);
+        XSAVE_AREA_HEADER *xs = (XSAVE_AREA_HEADER *)xs_src;
         UINT64 mask = frame->xstate.Mask;
 
         if (user_shared_data->XState.CompactionEnabled)
@@ -1497,8 +1779,15 @@ NTSTATUS get_thread_wow64_context( HANDLE handle, void *ctx, ULONG size )
     BOOL self = (handle == GetCurrentThread());
 
     if (size != sizeof(I386_CONTEXT)) return STATUS_INFO_LENGTH_MISMATCH;
+    if (!context) return STATUS_ACCESS_VIOLATION;
+    if ((ULONG_PTR)context & 3) return STATUS_DATATYPE_MISALIGNMENT;
+    if (!virtual_check_buffer_for_write( context, sizeof(*context) ))
+        return STATUS_ACCESS_VIOLATION;
+    if (self && !frame) return STATUS_ACCESS_DENIED;
 
     needed_flags = context->ContextFlags & ~CONTEXT_i386;
+    if ((needed_flags & CONTEXT_I386_XSTATE) && !xstate_extended_features)
+        return STATUS_NOT_SUPPORTED;
 
     /* debug registers require a server call */
     if (needed_flags & CONTEXT_I386_DEBUG_REGISTERS) self = FALSE;
@@ -1506,7 +1795,17 @@ NTSTATUS get_thread_wow64_context( HANDLE handle, void *ctx, ULONG size )
     if (!self)
     {
         NTSTATUS ret = get_thread_context( handle, context, &self, IMAGE_FILE_MACHINE_I386 );
-        if (ret || !self) return ret;
+        if (ret) return ret;
+        if ((needed_flags & CONTEXT_I386_DEBUG_REGISTERS) && !(context->Dr7 & 0x0355))
+        {
+            context->Dr0 = 0;
+            context->Dr1 = 0;
+            context->Dr2 = 0;
+            context->Dr3 = 0;
+            context->Dr6 = 0;
+            context->Dr7 = 0;
+        }
+        if (!self) return ret;
         /* update the cached version of the debug registers */
         if (needed_flags & CONTEXT_I386_DEBUG_REGISTERS)
         {
@@ -1552,6 +1851,8 @@ NTSTATUS get_thread_wow64_context( HANDLE handle, void *ctx, ULONG size )
     }
     if (needed_flags & CONTEXT_I386_EXTENDED_REGISTERS)
     {
+        if (frame->xstate.Mask & xstate_extended_features)
+            frame->restore_flags |= CONTEXT_XSTATE;
         memcpy( context->ExtendedRegisters, &frame->xsave, sizeof(context->ExtendedRegisters) );
         context->ContextFlags |= CONTEXT_I386_EXTENDED_REGISTERS;
     }
@@ -1589,9 +1890,10 @@ NTSTATUS get_thread_wow64_context( HANDLE handle, void *ctx, ULONG size )
             if (context_ex->XState.Length < xstate_get_size( xstate->CompactionMask, xstate->Mask ))
                 return STATUS_BUFFER_OVERFLOW;
             copy_xstate( xstate, &frame->xstate, xstate->Mask );
-            /* copy_xstate may use avx in memcpy, restore xstate not to break the tests. */
-            frame->restore_flags |= CONTEXT_XSTATE;
         }
+        /* memcpy in NtGetContextThread / copy_xstate may use AVX and vzeroupper; restore xstate. */
+        if (frame->xstate.Mask & xstate_extended_features)
+            frame->restore_flags |= CONTEXT_XSTATE;
     }
     set_context_exception_reporting_flags( &context->ContextFlags, CONTEXT_SERVICE_ACTIVE );
     return STATUS_SUCCESS;
@@ -1622,7 +1924,7 @@ static void setup_raise_exception( ucontext_t *sigcontext, EXCEPTION_RECORD *rec
             /* (possible) hardware breakpoint, fetch the debug registers */
             DWORD saved_flags = context->ContextFlags;
             context->ContextFlags = CONTEXT_DEBUG_REGISTERS;
-            NtGetContextThread(GetCurrentThread(), context);
+            get_context_thread_internal( GetCurrentThread(), context, FALSE );
             context->ContextFlags |= saved_flags;  /* restore flags */
         }
         context->EFlags &= ~0x100;  /* clear single-step flag */
@@ -2616,12 +2918,23 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
             leave_handler( ucontext );
             return;
         }
+        if (signal == SIGBUS)
+        {
+            rec.ExceptionCode = STATUS_IN_PAGE_ERROR;
+            rec.NumberParameters = 3;
+            rec.ExceptionInformation[2] = STATUS_END_OF_FILE;
+            break;
+        }
         if (rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
             rec.ExceptionInformation[0] == EXCEPTION_EXECUTE_FAULT)
         {
+            struct ntdll_thread_data *data = ntdll_get_thread_data();
+            void *prev_jmp_buf = data->jmp_buf;
             ULONG flags;
+            data->jmp_buf = NULL;
             NtQueryInformationProcess( GetCurrentProcess(), ProcessExecuteFlags,
                                        &flags, sizeof(flags), NULL );
+            data->jmp_buf = prev_jmp_buf;
             /* send EXCEPTION_EXECUTE_FAULT only if data execution prevention is enabled */
             if (!(flags & MEM_EXECUTE_OPTION_DISABLE)) rec.ExceptionInformation[0] = EXCEPTION_READ_FAULT;
             if (!(flags & MEM_EXECUTE_OPTION_DISABLE_THUNK_EMULATION) &&
@@ -2630,12 +2943,14 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         }
         break;
     case TRAP_x86_ALIGNFLT:  /* Alignment check exception */
-        if (EFL_sig(ucontext) & 0x00040000)
+        if (CS_sig(ucontext) != cs64_sel && (EFL_sig(ucontext) & 0x00040000))
         {
-            EFL_sig(ucontext) &= ~0x00040000;  /* reset AC flag */
+            /* WoW64 32-bit mode auto-clears AC and resumes without raising */
+            EFL_sig(ucontext) &= ~0x00040000;
             leave_handler( ucontext );
             return;
         }
+        EFL_sig(ucontext) &= ~0x00040000;  /* reset AC flag while dispatching exception */
         rec.ExceptionCode = EXCEPTION_DATATYPE_MISALIGNMENT;
         break;
     default:
@@ -2753,14 +3068,18 @@ static void fpe_handler( int signal, siginfo_t *siginfo, void *sigcontext )
 static void int_handler( int signal, siginfo_t *siginfo, void *sigcontext )
 {
     ucontext_t *ucontext = init_handler( sigcontext );
+    struct ntdll_thread_data *data = ntdll_get_thread_data();
+    void *prev_jmp_buf = data->jmp_buf;
     HANDLE handle;
 
+    data->jmp_buf = NULL;
     if (p__wine_ctrl_routine)
     {
         if (!NtCreateThreadEx( &handle, THREAD_ALL_ACCESS, NULL, NtCurrentProcess(),
                                p__wine_ctrl_routine, 0 /* CTRL_C_EVENT */, 0, 0, 0, 0, NULL ))
             NtClose( handle );
     }
+    data->jmp_buf = prev_jmp_buf;
     leave_handler( ucontext );
 }
 
@@ -2801,7 +3120,10 @@ static void quit_handler( int signal, siginfo_t *siginfo, void *sigcontext )
 static void usr1_handler( int signal, siginfo_t *siginfo, void *sigcontext )
 {
     ucontext_t *ucontext = init_handler( sigcontext );
+    struct ntdll_thread_data *data = ntdll_get_thread_data();
+    void *prev_jmp_buf = data->jmp_buf;
 
+    data->jmp_buf = NULL;
     if (is_inside_syscall( RSP_sig(ucontext) ))
     {
         struct syscall_frame *frame = get_syscall_frame();
@@ -2813,6 +3135,7 @@ static void usr1_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         if ((char *)context < (char *)ntdll_get_thread_data()->kernel_stack)
         {
             ERR_(seh)( "kernel stack overflow.\n" );
+            data->jmp_buf = prev_jmp_buf;
             return;
         }
         context->c.ContextFlags = CONTEXT_FULL | CONTEXT_SEGMENTS | CONTEXT_EXCEPTION_REQUEST;
@@ -2822,7 +3145,7 @@ static void usr1_handler( int signal, siginfo_t *siginfo, void *sigcontext )
             frame->eflags = 0x200;
             fixup_frame_fpu_state( frame, ucontext );
         }
-        NtGetContextThread( GetCurrentThread(), &context->c );
+        get_context_thread_internal( GetCurrentThread(), &context->c, FALSE );
         if (xstate_extended_features)
         {
             if (user_shared_data->XState.CompactionEnabled)
@@ -2845,7 +3168,7 @@ static void usr1_handler( int signal, siginfo_t *siginfo, void *sigcontext )
 
             cpu->Flags |= WOW64_CPURESERVED_FLAG_RESET_STATE;
         }
-        NtSetContextThread( GetCurrentThread(), &context->c );
+        set_context_thread_internal( GetCurrentThread(), &context->c, FALSE );
     }
     else
     {
@@ -2857,6 +3180,7 @@ static void usr1_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         wait_suspend( &context.c );
         restore_context( &context, ucontext );
     }
+    data->jmp_buf = prev_jmp_buf;
 }
 
 #if defined(__APPLE__) || defined(__linux__)
@@ -3048,6 +3372,12 @@ void signal_init_process(void)
 
     if (user_shared_data->XState.Size) xstate_size = user_shared_data->XState.Size - sizeof(XSAVE_FORMAT);
     frame_size = offsetof( struct syscall_frame, xstate ) + xstate_size;
+    {
+        XSAVE_FORMAT fx __attribute__((aligned(16)));
+        memset( &fx, 0, sizeof(fx) );
+        __asm__ volatile( "fxsave %0" : "=m" (fx) );
+        if (fx.MxCsr_Mask) hw_mxcsr_mask = fx.MxCsr_Mask;
+    }
 
     thread_data->syscall_frame = (struct syscall_frame *)(((ULONG_PTR)kernel_stack - frame_size) & ~(ULONG_PTR)63);
 

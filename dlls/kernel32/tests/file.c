@@ -2078,7 +2078,7 @@ static void test_MoveFileA(void)
     ok(hfile != INVALID_HANDLE_VALUE, "FindFirstFileA: failed, error %ld\n", GetLastError());
     if (hfile != INVALID_HANDLE_VALUE)
     {
-        todo_wine ok(!lstrcmpA(strrchr(tempdir, '\\') + 1, find_data.cFileName),
+        ok(!lstrcmpA(strrchr(tempdir, '\\') + 1, find_data.cFileName),
            "MoveFile failed to change casing on same file: got %s\n", find_data.cFileName);
     }
     CloseHandle(hfile);
@@ -2123,7 +2123,7 @@ static void test_MoveFileA(void)
     ok(hfile != INVALID_HANDLE_VALUE, "FindFirstFileA: failed, error %ld\n", GetLastError());
     if (hfile != INVALID_HANDLE_VALUE)
     {
-        todo_wine ok(!lstrcmpA(strrchr(tempdir, '\\') + 1, find_data.cFileName),
+        ok(!lstrcmpA(strrchr(tempdir, '\\') + 1, find_data.cFileName),
            "MoveFile failed to change casing on same directory: got %s\n", find_data.cFileName);
     }
     CloseHandle(hfile);
@@ -2306,11 +2306,11 @@ static void test_LockFile(void)
 
     count.QuadPart = 0;
     offset.QuadPart = 0;
-    status = NtUnlockFile( handle, NULL, &count, &offset, NULL );
+    status = NtUnlockFile( handle, NULL, &count, &offset, 0 );
     ok( status == STATUS_ACCESS_VIOLATION, "got %#lx.\n", status );
     memset( &iosb, 0xcc, sizeof(iosb) );
-    status = NtUnlockFile( handle, &iosb, &count, &offset, NULL );
-    todo_wine_if(NT_ERROR(status)) ok( status == STATUS_RANGE_NOT_LOCKED, "got %#lx.\n", status );
+    status = NtUnlockFile( handle, &iosb, &count, &offset, 0 );
+    ok( status == STATUS_RANGE_NOT_LOCKED, "got %#lx.\n", status );
     ok( iosb.Status == status, "got %lu.\n", iosb.Status);
     ok( !iosb.Information, "got %Iu.\n", iosb.Information);
 
@@ -2340,9 +2340,17 @@ static void test_LockFile(void)
     ret = LockFile( handle, 5, 0, 5, 0 );
     ok( ret, "got error %lu.\n", GetLastError() );
     count.QuadPart = 5;
+    offset.QuadPart = 4;
+    status = NtUnlockFile( handle, &iosb, &count, &offset, 0 );
+    ok( status == STATUS_RANGE_NOT_LOCKED, "got %#lx.\n", status );
+    count.QuadPart = 4;
+    offset.QuadPart = 5;
+    status = NtUnlockFile( handle, &iosb, &count, &offset, 0 );
+    ok( status == STATUS_RANGE_NOT_LOCKED, "got %#lx.\n", status );
+    count.QuadPart = 5;
     offset.QuadPart = 5;
     memset( &iosb, 0xcc, sizeof(iosb) );
-    status = NtUnlockFile( handle, &iosb, &count, &offset, NULL );
+    status = NtUnlockFile( handle, &iosb, &count, &offset, 0 );
     ok( !status, "got %#lx.\n", status );
     ok( iosb.Status == status, "got %lu.\n", iosb.Status);
     ok( !iosb.Information, "got %Iu.\n", iosb.Information);
@@ -4613,11 +4621,8 @@ static void test_CreateFile(void)
                 ok(ret, "%ld: SetFileTime error %ld\n", i, GetLastError());
             else
             {
-                todo_wine
-                {
                 ok(!ret, "%ld: SetFileTime should fail\n", i);
                 ok(GetLastError() == ERROR_ACCESS_DENIED, "%ld: expected ERROR_ACCESS_DENIED, got %ld\n", i, GetLastError());
-                }
             }
             CloseHandle(hfile);
         }
@@ -5757,6 +5762,93 @@ static void test_GetFinalPathNameByHandleW(void)
     ok(lstrcmpiW(test_path, result_path) == 0, "Expected %s, got %s\n",
        wine_dbgstr_w(test_path), wine_dbgstr_w(result_path));
     CloseHandle(file);
+
+    wcscpy(test_path, temp_path);
+    wcscat(test_path, L"Test.Dat");
+    DeleteFileW(test_path);
+    file = CreateFileW(test_path, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, 0);
+    ok(file != INVALID_HANDLE_VALUE, "CreateFileW error %lu\n", GetLastError());
+    count = pGetFinalPathNameByHandleW(file, result_path, ARRAY_SIZE(result_path), 0);
+    ok(count == lstrlenW(test_path) + 4, "Expected length %u, got %lu\n", lstrlenW(test_path), count);
+    ok(wcscmp(test_path, result_path + 4) == 0, "Expected %s, got %s\n",
+       wine_dbgstr_w(test_path), wine_dbgstr_w(result_path));
+    CloseHandle(file);
+
+    wcscpy(result_path, temp_path);
+    wcscat(result_path, L"test.dat");
+    file = CreateFileW(result_path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, 0);
+    ok(file != INVALID_HANDLE_VALUE, "CreateFileW error %lu\n", GetLastError());
+    count = pGetFinalPathNameByHandleW(file, result_path, ARRAY_SIZE(result_path), 0);
+    ok(count == lstrlenW(test_path) + 4, "Expected length %u, got %lu\n", lstrlenW(test_path), count);
+    todo_wine ok(wcscmp(test_path, result_path + 4) == 0, "Expected %s, got %s\n",
+       wine_dbgstr_w(test_path), wine_dbgstr_w(result_path));
+    CloseHandle(file);
+
+    wcscpy(result_path, temp_path);
+    wcscat(result_path, L"test.dat");
+    file = CreateFileW(result_path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, CREATE_ALWAYS, 0, 0);
+    ok(file != INVALID_HANDLE_VALUE, "CreateFileW error %lu\n", GetLastError());
+    count = pGetFinalPathNameByHandleW(file, result_path, ARRAY_SIZE(result_path), 0);
+    ok(count == lstrlenW(test_path) + 4, "Expected length %u, got %lu\n", lstrlenW(test_path), count);
+    todo_wine ok(wcscmp(test_path, result_path + 4) == 0, "Expected %s, got %s\n",
+       wine_dbgstr_w(test_path), wine_dbgstr_w(result_path));
+    wcscpy(test_path, temp_path);
+    wcscat(test_path, L"test_renamed.dat");
+    success = MoveFileW(result_path + 4, test_path);
+    ok(success, "got error %ld.\n", GetLastError());
+
+    count = pGetFinalPathNameByHandleW(file, result_path, ARRAY_SIZE(result_path), 0);
+    ok(count == lstrlenW(test_path) + 4, "Expected length %u, got %lu\n", lstrlenW(test_path), count);
+    ok(wcscmp(test_path, result_path + 4) == 0, "Expected %s, got %s\n",
+       wine_dbgstr_w(test_path), wine_dbgstr_w(result_path));
+    CloseHandle(file);
+
+    success = DeleteFileW(test_path);
+    ok(success, "got error %ld.\n", GetLastError());
+
+    wcscpy(test_path, temp_path);
+    wcscat(test_path, L"link");
+    success = CreateSymbolicLinkW(test_path, temp_path, SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE);
+    if (!success && GetLastError() == ERROR_PRIVILEGE_NOT_HELD)
+    {
+        win_skip("Insufficient permissions to perform symlink tests.\n");
+        return;
+    }
+    if (!success && GetLastError() == ERROR_INVALID_PARAMETER /* <= Win10v1607 */)
+    {
+        win_skip("Flag SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE not supported, skipping test.\n");
+        return;
+    }
+    ok(success, "got error %ld.\n", GetLastError());
+
+    wcscpy(test_path, temp_path);
+    wcscat(test_path, L"LINK");
+    file = CreateFileW(test_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                       NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, 0);
+    ok(file != INVALID_HANDLE_VALUE, "CreateFileW error %lu\n", GetLastError());
+    wcscpy(test_path, temp_path);
+    wcscat(test_path, L"link");
+    count = pGetFinalPathNameByHandleW(file, result_path, ARRAY_SIZE(result_path), 0);
+    ok(count == lstrlenW(test_path) + 4, "Expected length %u, got %lu\n", lstrlenW(test_path), count);
+    todo_wine ok(wcscmp(test_path, result_path + 4) == 0, "Expected %s, got %s\n",
+       wine_dbgstr_w(test_path), wine_dbgstr_w(result_path));
+    CloseHandle(file);
+
+    wcscat(test_path, L"\\Test.Dat");
+    file = CreateFileW(test_path, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, 0);
+    ok(file != INVALID_HANDLE_VALUE, "CreateFileW error %lu\n", GetLastError());
+    count = pGetFinalPathNameByHandleW(file, result_path, ARRAY_SIZE(result_path), 0);
+    wcscpy(test_path, temp_path);
+    wcscat(test_path, L"Test.Dat");
+    ok(count == lstrlenW(test_path) + 4, "Expected length %u, got %lu\n", lstrlenW(test_path), count);
+    ok(wcscmp(test_path, result_path + 4) == 0, "Expected %s, got %s\n",
+       wine_dbgstr_w(test_path), wine_dbgstr_w(result_path));
+    CloseHandle(file);
+
+    wcscpy(test_path, temp_path);
+    wcscat(test_path, L"LINK");
+    success = RemoveDirectoryW(test_path);
+    ok(success, "got error %ld.\n", GetLastError());
 }
 
 static void test_SetFileInformationByHandle(void)
@@ -5931,7 +6023,6 @@ static void test_SetFileRenameInfo(void)
     fri->FileNameLength = wcslen(tempFileTo1) * sizeof(WCHAR);
     memcpy(fri->FileName, tempFileTo1, fri->FileNameLength + sizeof(WCHAR));
     ret = pSetFileInformationByHandle(file, FileRenameInfo, fri, size);
-    todo_wine
     ok(!ret && GetLastError() == ERROR_ACCESS_DENIED, "FileRenameInfo unexpected result %ld\n", GetLastError());
     CloseHandle(file);
 

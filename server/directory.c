@@ -105,6 +105,8 @@ struct directory
 {
     struct object     obj;        /* object header */
     struct namespace *entries;    /* directory's name space */
+    struct directory *shadow;     /* optional shadow directory for fallback lookup */
+    unsigned int      flags;      /* creation flags */
 };
 
 static void directory_dump( struct object *obj, int verbose );
@@ -155,11 +157,13 @@ static struct type_descr *types[] =
     &mutex_type,
     &semaphore_type,
     &timer_type,
+    &irtimer_type,
     &keyed_event_type,
     &winstation_type,
     &desktop_type,
     &device_type,
     &completion_type,
+    &wait_completion_packet_type,
     &file_type,
     &mapping_type,
     &key_type,
@@ -204,7 +208,18 @@ static struct object *directory_lookup_name( struct object *obj, struct unicode_
     tmp.str = name->str;
     tmp.len = get_path_element( name->str, name->len );
 
-    if ((found = find_object( dir->entries, &tmp, attr )))
+    found = find_object( dir->entries, &tmp, attr );
+    if (!found && dir->shadow)
+    {
+        struct directory *shadow = dir->shadow;
+        int depth = 0;
+        while (shadow && !found && depth++ < 32)
+        {
+            found = find_object( shadow->entries, &tmp, attr );
+            shadow = shadow->shadow;
+        }
+    }
+    if (found)
     {
         /* Skip trailing \\ and move to the next element */
         if (tmp.len < name->len)
@@ -237,7 +252,7 @@ int directory_link_name( struct object *obj, struct object_name *name, struct ob
 
     if (parent->ops != &directory_ops)
     {
-        set_error( STATUS_OBJECT_TYPE_MISMATCH );
+        set_error( parent->ops->type == &device_type ? STATUS_OBJECT_PATH_NOT_FOUND : STATUS_OBJECT_TYPE_MISMATCH );
         return 0;
     }
     namespace_add( dir->entries, name );
@@ -249,25 +264,38 @@ static void directory_destroy( struct object *obj )
 {
     struct directory *dir = (struct directory *)obj;
     assert( obj->ops == &directory_ops );
+    if (dir->shadow) release_object( dir->shadow );
     free( dir->entries );
 }
 
-static struct directory *create_directory( struct object *root, const struct unicode_str *name,
-                                           unsigned int attr, unsigned int hash_size,
-                                           const struct security_descriptor *sd )
+static struct directory *create_directory_ex( struct object *root, const struct unicode_str *name,
+                                              unsigned int attr, unsigned int hash_size,
+                                              struct directory *shadow, unsigned int flags,
+                                              const struct security_descriptor *sd )
 {
     struct directory *dir;
 
     if ((dir = create_named_object( root, &directory_ops, name, attr, sd )) &&
         get_error() != STATUS_OBJECT_NAME_EXISTS)
     {
+        dir->shadow = shadow ? (struct directory *)grab_object( shadow ) : NULL;
+        dir->flags  = flags;
         if (!(dir->entries = create_namespace( hash_size )))
         {
+            if (dir->shadow) release_object( dir->shadow );
+            dir->shadow = NULL;
             release_object( dir );
             return NULL;
         }
     }
     return dir;
+}
+
+static struct directory *create_directory( struct object *root, const struct unicode_str *name,
+                                           unsigned int attr, unsigned int hash_size,
+                                           const struct security_descriptor *sd )
+{
+    return create_directory_ex( root, name, attr, hash_size, NULL, 0, sd );
 }
 
 struct object *get_root_directory(void)
@@ -527,23 +555,36 @@ DECL_HANDLER(create_directory)
 {
     struct unicode_str name;
     struct object *root;
-    struct directory *dir;
+    struct directory *dir, *shadow = NULL;
     const struct security_descriptor *sd;
-    const struct object_attributes *objattr = get_req_object_attributes( &sd, &name, &root );
+    const struct object_attributes *objattr;
 
-    if (!objattr) return;
-
-    if ((dir = create_directory( root, &name, objattr->attributes, HASH_SIZE, sd )))
+    if (req->flags & ~1)
     {
-        if (get_error() == STATUS_OBJECT_NAME_EXISTS)
-            reply->handle = alloc_handle( current->process, dir, req->access, objattr->attributes );
-        else
-            reply->handle = alloc_handle_no_access_check( current->process, dir,
-                                                          req->access, objattr->attributes );
-        release_object( dir );
+        set_error( STATUS_INVALID_PARAMETER_5 );
+        return;
+    }
+    if (req->shadow)
+    {
+        shadow = (struct directory *)get_handle_obj( current->process, req->shadow,
+                                                     DIRECTORY_QUERY | DIRECTORY_TRAVERSE, &directory_ops );
+        if (!shadow) return;
     }
 
-    if (root) release_object( root );
+    if ((objattr = get_req_object_attributes( &sd, &name, &root )))
+    {
+        if ((dir = create_directory_ex( root, &name, objattr->attributes, HASH_SIZE, shadow, req->flags, sd )))
+        {
+            if (get_error() == STATUS_OBJECT_NAME_EXISTS)
+                reply->handle = alloc_handle( current->process, dir, req->access, objattr->attributes );
+            else
+                reply->handle = alloc_handle_no_access_check( current->process, dir,
+                                                              req->access, objattr->attributes );
+            release_object( dir );
+        }
+        if (root) release_object( root );
+    }
+    if (shadow) release_object( shadow );
 }
 
 /* open a directory object */
@@ -673,6 +714,8 @@ DECL_HANDLER(get_object_types)
 
     for (i = 0; i < ARRAY_SIZE(types); i++) size += (types[i]->name.len + 3) & ~3;
 
+    reply->count = ARRAY_SIZE(types);
+    reply->total_size = size;
     if (size <= get_reply_max_size())
     {
         if ((info = set_reply_data_size( size )))
@@ -696,7 +739,6 @@ DECL_HANDLER(get_object_types)
                 }
                 info = (struct object_type_info *)next;
             }
-            reply->count = i;
         }
     }
     else set_error( STATUS_BUFFER_OVERFLOW );

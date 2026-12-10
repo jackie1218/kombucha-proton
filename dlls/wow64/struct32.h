@@ -237,6 +237,13 @@ typedef struct
 
 typedef struct
 {
+    ULONG Size;
+    PROCESS_BASIC_INFORMATION32 BasicInfo;
+    ULONG Flags;
+} PROCESS_EXTENDED_BASIC_INFORMATION32;
+
+typedef struct
+{
     ULONG ReserveSize;
     ULONG ZeroBits;
     ULONG StackBase;
@@ -424,6 +431,58 @@ typedef struct
 
 typedef struct
 {
+    DWORD SidCount;
+    DWORD SidLength;
+    ULONG Sids;
+    DWORD RestrictedSidCount;
+    DWORD RestrictedSidLength;
+    ULONG RestrictedSids;
+    DWORD PrivilegeCount;
+    DWORD PrivilegeLength;
+    ULONG Privileges;
+    LUID  AuthenticationId;
+} TOKEN_GROUPS_AND_PRIVILEGES32;
+
+typedef struct
+{
+    DWORD SidCount;
+    ULONG SidAttr;
+    ULONG Hash[SID_HASH_SIZE];
+} SID_AND_ATTRIBUTES_HASH32;
+
+typedef struct
+{
+    ULONG                        SidHash;
+    ULONG                        RestrictedSidHash;
+    ULONG                        Privileges;
+    LUID                         AuthenticationId;
+    TOKEN_TYPE                   TokenType;
+    SECURITY_IMPERSONATION_LEVEL ImpersonationLevel;
+    TOKEN_MANDATORY_POLICY       MandatoryPolicy;
+    DWORD                        Flags;
+    DWORD                        AppContainerNumber;
+    ULONG                        PackageSid;
+    ULONG                        CapabilitiesHash;
+    ULONG                        TrustLevelSid;
+    ULONG                        SecurityAttributes;
+} TOKEN_ACCESS_INFORMATION32;
+
+typedef struct
+{
+    USHORT Version;
+    USHORT Reserved;
+    ULONG  AttributeCount;
+    ULONG  pAttributeV1;
+} TOKEN_SECURITY_ATTRIBUTES_HDR32;
+
+typedef struct
+{
+    ULONG   IsolationPrefix;
+    BOOLEAN IsolationEnabled;
+} TOKEN_BNO_ISOLATION_INFORMATION32;
+
+typedef struct
+{
     NTSTATUS    ExitStatus;
     ULONG       TebBaseAddress;
     CLIENT_ID32 ClientId;
@@ -467,6 +526,13 @@ typedef struct
     ULONG PeakPagefileUsage;
     ULONG PrivateUsage;
 } VM_COUNTERS_EX32;
+
+typedef struct
+{
+    VM_COUNTERS_EX32 CountersEx;
+    ULONG PrivateWorkingSetSize;
+    ULONGLONG SharedCommitUsage;
+} VM_COUNTERS_EX2_32;
 
 typedef struct
 {
@@ -783,5 +849,26 @@ typedef struct
     ULONG PagefileLimit;
     LARGE_INTEGER TimeLimit;
 } QUOTA_LIMITS32;
+
+typedef struct
+{
+    LARGE_INTEGER DueTime;
+    ULONG         TimerApcRoutine;
+    ULONG         TimerContext;
+    ULONG         WakeContext;
+    ULONG         Period;
+    ULONG         TolerableDelay;
+    ULONG         PreviousState;
+} TIMER_SET_COALESCABLE_TIMER_INFO32, *PTIMER_SET_COALESCABLE_TIMER_INFO32;
+
+typedef struct
+{
+    ULONG    InputData;
+    ULONG    OutputData;
+    ULONG    InputDataSize;
+    ULONG    OutputDataSize;
+    ULONG    Version;
+    NTSTATUS Status;
+} SYSTEM_POLICY_INFORMATION32;
 
 #endif /* __WOW64_STRUCT32_H */

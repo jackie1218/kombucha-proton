@@ -140,6 +140,7 @@ void __cdecl DECLSPEC_NORETURN __wine_spec_unimplemented_stub( const char *modul
     for (;;) RtlRaiseException( &record );
 }
 
+#ifdef ALL_SYSCALL_STUBS
 static void DECLSPEC_NORETURN stub_syscall( const char *name )
 {
     __wine_spec_unimplemented_stub( "ntdll", name );
@@ -147,21 +148,31 @@ static void DECLSPEC_NORETURN stub_syscall( const char *name )
 
 #define SYSCALL_STUB(name) NTSTATUS WINAPI wow64_ ## name( UINT *args ) { stub_syscall( #name ); }
 ALL_SYSCALL_STUBS
+#endif
+
+static EXCEPTION_RECORD *exception_record_32to64_depth( const EXCEPTION_RECORD32 *rec32, unsigned int depth )
+{
+    EXCEPTION_RECORD *rec;
+    unsigned int i, count;
+
+    if (!rec32 || depth >= 16) return NULL;
+    if (!(rec = Wow64AllocateTemp( sizeof(*rec) ))) return NULL;
+    memset( rec, 0, sizeof(*rec) );
+    rec->ExceptionCode = rec32->ExceptionCode;
+    rec->ExceptionFlags = rec32->ExceptionFlags;
+    rec->ExceptionRecord = rec32->ExceptionRecord ?
+        exception_record_32to64_depth( ULongToPtr(rec32->ExceptionRecord), depth + 1 ) : NULL;
+    rec->ExceptionAddress = ULongToPtr( rec32->ExceptionAddress );
+    count = min( rec32->NumberParameters, (ULONG)EXCEPTION_MAXIMUM_PARAMETERS );
+    rec->NumberParameters = count;
+    for (i = 0; i < count; i++)
+        rec->ExceptionInformation[i] = rec32->ExceptionInformation[i];
+    return rec;
+}
 
 static EXCEPTION_RECORD *exception_record_32to64( const EXCEPTION_RECORD32 *rec32 )
 {
-    EXCEPTION_RECORD *rec;
-    unsigned int i;
-
-    rec = Wow64AllocateTemp( sizeof(*rec) );
-    rec->ExceptionCode = rec32->ExceptionCode;
-    rec->ExceptionFlags = rec32->ExceptionFlags;
-    rec->ExceptionRecord = rec32->ExceptionRecord ? exception_record_32to64( ULongToPtr(rec32->ExceptionRecord) ) : NULL;
-    rec->ExceptionAddress = ULongToPtr( rec32->ExceptionAddress );
-    rec->NumberParameters = rec32->NumberParameters;
-    for (i = 0; i < EXCEPTION_MAXIMUM_PARAMETERS; i++)
-        rec->ExceptionInformation[i] = rec32->ExceptionInformation[i];
-    return rec;
+    return exception_record_32to64_depth( rec32, 0 );
 }
 
 
@@ -411,11 +422,15 @@ __ASM_GLOBAL_FUNC( raise_exception_handler,
                    "sub $0x28,%rsp\n\t"
                    ".seh_stackalloc 0x28\n\t"
                    ".seh_endprologue\n\t"
+                   "testl $6,4(%rcx)\n\t"      /* EXCEPTION_UNWINDING | EXCEPTION_EXIT_UNWIND */
+                   "jnz 1f\n\t"
                    "movq %rcx,%r8\n\t"         /* rec */
                    "movq %rdx,%rcx\n\t"        /* frame */
                    "leaq raise_exception_ret(%rip),%rdx\n\t"
-                   "call RtlUnwind\n\t"
-                   "int3" )
+                   "call RtlUnwind\n"
+                   "1:\tmovl $1,%eax\n\t"      /* ExceptionContinueSearch */
+                   "add $0x28,%rsp\n\t"
+                   "ret" )
 #endif
 
 
@@ -513,23 +528,48 @@ NTSTATUS WINAPI wow64_NtContinueEx( UINT *args )
 {
     void *context = get_ptr( &args );
     KCONTINUE_ARGUMENT *cont_args = get_ptr( &args );
+    KCONTINUE_ARGUMENT cont64;
+    KCONTINUE_ARGUMENT *pass_args = cont_args;
 
-    NTSTATUS status = get_context_return_value( context );
+    NTSTATUS status;
     struct user_apc_frame *frame = NtCurrentTeb()->TlsSlots[WOW64_TLS_APCLIST];
-    BOOL alertable;
+    BOOL alertable = FALSE, deliver_apc = FALSE;
 
-    pBTCpuSetContext( GetCurrentThread(), GetCurrentProcess(), NULL, context );
+    if ((UINT_PTR)cont_args > 0xff)
+    {
+        if ((ULONG_PTR)cont_args & 3) return STATUS_DATATYPE_MISALIGNMENT;
+        if ((ULONG)cont_args->ContinueType >= KCONTINUE_LAST ||
+            (cont_args->ContinueFlags & ~(KCONTINUE_FLAG_TEST_ALERT | KCONTINUE_FLAG_DELIVER_APC)) ||
+            cont_args->Reserved[0] || cont_args->Reserved[1])
+            return STATUS_INVALID_PARAMETER;
+        cont64 = *cont_args;
+        pass_args = &cont64;
+        alertable = !!(cont64.ContinueFlags & KCONTINUE_FLAG_TEST_ALERT);
+        deliver_apc = !!(cont64.ContinueFlags & KCONTINUE_FLAG_DELIVER_APC);
+    }
+    else
+    {
+        alertable = !!cont_args;
+    }
+
+    if (!context) return STATUS_ACCESS_VIOLATION;
+    if ((ULONG_PTR)context & 3) return STATUS_DATATYPE_MISALIGNMENT;
+
+    status = get_context_return_value( context );
+    {
+        NTSTATUS set_status = pBTCpuSetContext( GetCurrentThread(), GetCurrentProcess(), NULL, context );
+        if (set_status) return set_status;
+    }
 
     while (frame && frame->wow_context != context) frame = frame->prev_frame;
     NtCurrentTeb()->TlsSlots[WOW64_TLS_APCLIST] = frame ? frame->prev_frame : NULL;
-    if (frame) NtContinueEx( frame->context, cont_args );
-
-    if ((UINT_PTR)cont_args > 0xff)
-        alertable = cont_args->ContinueFlags & KCONTINUE_FLAG_TEST_ALERT;
-    else
-        alertable = !!cont_args;
+    if (frame) NtContinueEx( frame->context, pass_args );
 
     if (alertable) NtTestAlert();
+    else if (deliver_apc)
+    {
+        if (NtTestAlert() == STATUS_ALERTED) NtAlertThread( GetCurrentThread() );
+    }
     return status;
 }
 
@@ -539,7 +579,8 @@ NTSTATUS WINAPI wow64_NtContinueEx( UINT *args )
  */
 NTSTATUS WINAPI wow64_NtContinue( UINT *args )
 {
-    return wow64_NtContinueEx( args );
+    UINT clean_args[2] = { args[0], (UCHAR)args[1] };
+    return wow64_NtContinueEx( clean_args );
 }
 
 
@@ -645,10 +686,25 @@ NTSTATUS WINAPI wow64_NtRaiseException( UINT *args )
 {
     EXCEPTION_RECORD32 *rec32 = get_ptr( &args );
     void *context32 = get_ptr( &args );
-    BOOL first_chance = get_ulong( &args );
+    BOOL first_chance = (UCHAR)get_ulong( &args );
+    EXCEPTION_RECORD32 local_rec32;
+    EXCEPTION_RECORD *rec64;
+    ULONG num_params;
+    NTSTATUS status;
 
-    pBTCpuSetContext( GetCurrentThread(), GetCurrentProcess(), NULL, context32 );
-    raise_exception( rec32, context32, first_chance, exception_record_32to64( rec32 ));
+    if (!rec32 || !context32) return STATUS_ACCESS_VIOLATION;
+    num_params = *(volatile const ULONG *)&rec32->NumberParameters;
+    if (num_params > EXCEPTION_MAXIMUM_PARAMETERS) return STATUS_INVALID_PARAMETER;
+    if ((ULONG_PTR)context32 & 3) return STATUS_DATATYPE_MISALIGNMENT;
+    memset( &local_rec32, 0, sizeof(local_rec32) );
+    memcpy( &local_rec32, rec32, offsetof( EXCEPTION_RECORD32, ExceptionInformation[num_params] ));
+    local_rec32.NumberParameters = num_params;
+    local_rec32.ExceptionCode &= ~0x10000000;
+
+    if (!(rec64 = exception_record_32to64( &local_rec32 ))) return STATUS_NO_MEMORY;
+    if ((status = pBTCpuSetContext( GetCurrentThread(), GetCurrentProcess(), NULL, context32 )))
+        return status;
+    raise_exception( &local_rec32, context32, first_chance, rec64 );
     return STATUS_SUCCESS;
 }
 
@@ -1034,12 +1090,16 @@ __ASM_GLOBAL_FUNC( wow64_syscall_handler,
                    "subq $0x28,%rsp\n\t"
                    ".seh_stackalloc 0x28\n\t"
                    ".seh_endprologue\n\t"
+                   "testl $6,4(%rcx)\n\t"          /* EXCEPTION_UNWINDING | EXCEPTION_EXIT_UNWIND */
+                   "jnz 1f\n\t"
                    "movl (%rcx),%r9d\n\t"          /* retval = rec->ExceptionCode */
                    "movq %rcx,%r8\n\t"             /* rec */
                    "movq %rdx,%rcx\n\t"            /* frame */
                    "leaq wow64_syscall_ret(%rip),%rdx\n\t"
-                   "call RtlUnwind\n\t"
-                   "int3" )
+                   "call RtlUnwind\n"
+                   "1:\tmovl $1,%eax\n\t"          /* ExceptionContinueSearch */
+                   "addq $0x28,%rsp\n\t"
+                   "ret" )
 #endif
 
 
@@ -1051,13 +1111,17 @@ NTSTATUS WINAPI Wow64SystemServiceEx( UINT num, UINT *args )
     NTSTATUS status;
     UINT id = num & 0xfff;
     const SYSTEM_SERVICE_TABLE *table = &syscall_tables[(num >> 12) & 3];
+    TEB *teb = NtCurrentTeb();
+    TEB32 *teb32 = teb->WowTebOffset ? NtCurrentTeb32() : NULL;
 
     if (id >= table->ServiceLimit)
     {
         ERR( "unsupported syscall %04x\n", num );
         return STATUS_INVALID_SYSTEM_SERVICE;
     }
+    if (teb32) teb->LastErrorValue = teb32->LastErrorValue;
     status = wow64_syscall( args, table->ServiceTable[id] );
+    if (teb32) teb32->LastErrorValue = teb->LastErrorValue;
     free_temp_data();
     return status;
 }

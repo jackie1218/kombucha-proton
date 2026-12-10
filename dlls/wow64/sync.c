@@ -109,8 +109,8 @@ void put_section_image_info( SECTION_IMAGE_INFORMATION32 *info32, const SECTION_
     else
     {
         info32->TransferAddress    = PtrToUlong( info->TransferAddress );
-        info32->MaximumStackSize   = info->MaximumStackSize;
-        info32->CommittedStackSize = info->CommittedStackSize;
+        info32->MaximumStackSize   = min( info->MaximumStackSize, ~(ULONG)0 );
+        info32->CommittedStackSize = min( info->CommittedStackSize, ~(ULONG)0 );
     }
     info32->ZeroBits                    = info->ZeroBits;
     info32->SubSystemType               = info->SubSystemType;
@@ -147,6 +147,25 @@ NTSTATUS WINAPI wow64_NtAcceptConnectPort( UINT *args )
 
 
 /**********************************************************************
+ *           wow64_NtAssociateWaitCompletionPacket
+ */
+NTSTATUS WINAPI wow64_NtAssociateWaitCompletionPacket( UINT *args )
+{
+    HANDLE packet = get_handle( &args );
+    HANDLE completion = get_handle( &args );
+    HANDLE target = get_handle( &args );
+    void *key = get_ptr( &args );
+    void *apc = get_ptr( &args );
+    NTSTATUS io_status = get_ulong( &args );
+    ULONG_PTR io_info = get_ulong( &args );
+    BOOLEAN *already_signaled = get_ptr( &args );
+
+    return NtAssociateWaitCompletionPacket( packet, completion, target, key, apc,
+                                            io_status, io_info, already_signaled );
+}
+
+
+/**********************************************************************
  *           wow64_NtCancelTimer
  */
 NTSTATUS WINAPI wow64_NtCancelTimer( UINT *args )
@@ -155,6 +174,30 @@ NTSTATUS WINAPI wow64_NtCancelTimer( UINT *args )
     BOOLEAN *state = get_ptr( &args );
 
     return NtCancelTimer( handle, state );
+}
+
+
+/**********************************************************************
+ *           wow64_NtCancelTimer2
+ */
+NTSTATUS WINAPI wow64_NtCancelTimer2( UINT *args )
+{
+    HANDLE handle = get_handle( &args );
+    T2_CANCEL_PARAMETERS *params = get_ptr( &args );
+
+    return NtCancelTimer2( handle, params );
+}
+
+
+/**********************************************************************
+ *           wow64_NtCancelWaitCompletionPacket
+ */
+NTSTATUS WINAPI wow64_NtCancelWaitCompletionPacket( UINT *args )
+{
+    HANDLE packet = get_handle( &args );
+    BOOLEAN remove_signaled = get_ulong( &args );
+
+    return NtCancelWaitCompletionPacket( packet, remove_signaled );
 }
 
 
@@ -246,8 +289,33 @@ NTSTATUS WINAPI wow64_NtCreateDirectoryObject( UINT *args )
     HANDLE handle = 0;
     NTSTATUS status;
 
+    if ((ULONG_PTR)handle_ptr & 3) return STATUS_DATATYPE_MISALIGNMENT;
     *handle_ptr = 0;
     status = NtCreateDirectoryObject( &handle, access, objattr_32to64( &attr, attr32 ));
+    put_handle( handle_ptr, handle );
+    return status;
+}
+
+
+/**********************************************************************
+ *           wow64_NtCreateDirectoryObjectEx
+ */
+NTSTATUS WINAPI wow64_NtCreateDirectoryObjectEx( UINT *args )
+{
+    ULONG *handle_ptr = get_ptr( &args );
+    ACCESS_MASK access = get_ulong( &args );
+    OBJECT_ATTRIBUTES32 *attr32 = get_ptr( &args );
+    HANDLE shadow = get_handle( &args );
+    ULONG flags = get_ulong( &args );
+
+    struct object_attr64 attr;
+    HANDLE handle = 0;
+    NTSTATUS status;
+
+    if (!handle_ptr) return STATUS_ACCESS_VIOLATION;
+    if ((ULONG_PTR)handle_ptr & 3) return STATUS_DATATYPE_MISALIGNMENT;
+    *handle_ptr = 0;
+    status = NtCreateDirectoryObjectEx( &handle, access, objattr_32to64( &attr, attr32 ), shadow, flags );
     put_handle( handle_ptr, handle );
     return status;
 }
@@ -471,6 +539,52 @@ NTSTATUS WINAPI wow64_NtCreateTimer( UINT *args )
 
 
 /**********************************************************************
+ *           wow64_NtCreateTimer2
+ */
+NTSTATUS WINAPI wow64_NtCreateTimer2( UINT *args )
+{
+    ULONG *handle_ptr = get_ptr( &args );
+    void *reserved1 = get_ptr( &args );
+    OBJECT_ATTRIBUTES32 *attr32 = get_ptr( &args );
+    ULONG attributes = get_ulong( &args );
+    ACCESS_MASK access = get_ulong( &args );
+
+    struct object_attr64 attr;
+    HANDLE handle = 0;
+    NTSTATUS status;
+
+    if (!handle_ptr) return STATUS_ACCESS_VIOLATION;
+    if ((ULONG_PTR)handle_ptr & 3) return STATUS_DATATYPE_MISALIGNMENT;
+    *handle_ptr = 0;
+    status = NtCreateTimer2( &handle, reserved1, objattr_32to64( &attr, attr32 ), attributes, access );
+    put_handle( handle_ptr, handle );
+    return status;
+}
+
+
+/**********************************************************************
+ *           wow64_NtCreateWaitCompletionPacket
+ */
+NTSTATUS WINAPI wow64_NtCreateWaitCompletionPacket( UINT *args )
+{
+    ULONG *handle_ptr = get_ptr( &args );
+    ACCESS_MASK access = get_ulong( &args );
+    OBJECT_ATTRIBUTES32 *attr32 = get_ptr( &args );
+
+    struct object_attr64 attr;
+    HANDLE handle = 0;
+    NTSTATUS status;
+
+    if (!handle_ptr) return STATUS_ACCESS_VIOLATION;
+    if ((ULONG_PTR)handle_ptr & 3) return STATUS_DATATYPE_MISALIGNMENT;
+    *handle_ptr = 0;
+    status = NtCreateWaitCompletionPacket( &handle, access, objattr_32to64( &attr, attr32 ));
+    put_handle( handle_ptr, handle );
+    return status;
+}
+
+
+/**********************************************************************
  *           wow64_NtDebugContinue
  */
 NTSTATUS WINAPI wow64_NtDebugContinue( UINT *args )
@@ -513,10 +627,14 @@ NTSTATUS WINAPI wow64_NtDuplicateObject( UINT *args )
     HANDLE handle = 0;
     NTSTATUS status;
 
-    if (handle_ptr) *handle_ptr = 0;
-    status = NtDuplicateObject( source_process, source_handle, dest_process, &handle,
-                                access, attributes, options );
-    if (handle_ptr) put_handle( handle_ptr, handle );
+    if (handle_ptr)
+    {
+        if ((ULONG_PTR)handle_ptr & 3) return STATUS_DATATYPE_MISALIGNMENT;
+        *handle_ptr = 0;
+    }
+    status = NtDuplicateObject( source_process, source_handle, dest_process,
+                                handle_ptr ? &handle : NULL, access, attributes, options );
+    if (handle_ptr && !status) put_handle( handle_ptr, handle );
     return status;
 }
 
@@ -893,20 +1011,27 @@ NTSTATUS WINAPI wow64_NtQueryInformationJobObject( UINT *args )
 
     NTSTATUS status;
 
+    if ((int)class < 1 || (int)class > 51) return STATUS_INVALID_INFO_CLASS;
+
     switch (class)
     {
     case JobObjectBasicAccountingInformation:   /* JOBOBJECT_BASIC_ACCOUNTING_INFORMATION */
+    case JobObjectBasicUIRestrictions:
+    case JobObjectBasicAndIoAccountingInformation:
         return NtQueryInformationJobObject( handle, class, ptr, len, retlen );
 
     case JobObjectBasicLimitInformation:   /* JOBOBJECT_BASIC_LIMIT_INFORMATION */
-        if (len >= sizeof(JOBOBJECT_BASIC_LIMIT_INFORMATION32))
+        if (len == sizeof(JOBOBJECT_BASIC_LIMIT_INFORMATION32))
         {
             JOBOBJECT_BASIC_LIMIT_INFORMATION32 *info32 = ptr;
             JOBOBJECT_BASIC_LIMIT_INFORMATION info;
 
             status = NtQueryInformationJobObject( handle, class, &info, sizeof(info), NULL );
-            if (!status) put_job_basic_limit_info( info32, &info );
-            if (retlen) *retlen = sizeof(*info32);
+            if (!status)
+            {
+                put_job_basic_limit_info( info32, &info );
+                if (retlen) *retlen = sizeof(*info32);
+            }
             return status;
         }
         else return STATUS_INFO_LENGTH_MISMATCH;
@@ -922,7 +1047,7 @@ NTSTATUS WINAPI wow64_NtQueryInformationJobObject( UINT *args )
             size = offsetof( JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList[count] );
             info = Wow64AllocateTemp( size );
             status = NtQueryInformationJobObject( handle, class, info, size, NULL );
-            if (!status)
+            if (!status || status == STATUS_MORE_ENTRIES)
             {
                 info32->NumberOfAssignedProcesses = info->NumberOfAssignedProcesses;
                 info32->NumberOfProcessIdsInList  = info->NumberOfProcessIdsInList;
@@ -935,7 +1060,7 @@ NTSTATUS WINAPI wow64_NtQueryInformationJobObject( UINT *args )
         else return STATUS_INFO_LENGTH_MISMATCH;
 
     case JobObjectExtendedLimitInformation:   /* JOBOBJECT_EXTENDED_LIMIT_INFORMATION */
-        if (len >= sizeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION32))
+        if (len == sizeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION32))
         {
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION32 *info32 = ptr;
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION info;
@@ -949,14 +1074,13 @@ NTSTATUS WINAPI wow64_NtQueryInformationJobObject( UINT *args )
                 info32->JobMemoryLimit        = info.JobMemoryLimit;
                 info32->PeakProcessMemoryUsed = info.PeakProcessMemoryUsed;
                 info32->PeakJobMemoryUsed     = info.PeakJobMemoryUsed;
+                if (retlen) *retlen = sizeof(*info32);
             }
-            if (retlen) *retlen = sizeof(*info32);
             return status;
         }
         else return STATUS_INFO_LENGTH_MISMATCH;
 
     default:
-        if (class >= MaxJobObjectInfoClass) return STATUS_INVALID_PARAMETER;
         FIXME( "unsupported class %u\n", class );
         return STATUS_NOT_IMPLEMENTED;
     }
@@ -1044,17 +1168,18 @@ NTSTATUS WINAPI wow64_NtQueryObject( UINT *args )
 
     case ObjectTypeInformation:   /* OBJECT_TYPE_INFORMATION */
     {
-        ULONG_PTR buffer[(sizeof(OBJECT_TYPE_INFORMATION) + 64) / sizeof(ULONG_PTR)];
+        ULONG_PTR buffer[(sizeof(OBJECT_TYPE_INFORMATION) + 128) / sizeof(ULONG_PTR)];
         OBJECT_TYPE_INFORMATION *info = (OBJECT_TYPE_INFORMATION *)buffer;
         OBJECT_TYPE_INFORMATION32 *info32 = ptr;
 
         if (!(status = NtQueryObject( handle, class, info, sizeof(buffer), NULL )))
         {
-            if (len >= sizeof(*info32) + info->TypeName.MaximumLength)
+            ULONG needed = sizeof(*info32) + ((info->TypeName.Length + sizeof(WCHAR) + 7) & ~7u);
+            if (len >= needed)
                 put_object_type_info( info32, info );
             else
                 status = STATUS_INFO_LENGTH_MISMATCH;
-            if (retlen) *retlen = sizeof(*info32) + info->TypeName.Length + sizeof(WCHAR);
+            if (retlen) *retlen = needed;
         }
         return status;
     }
@@ -1062,11 +1187,24 @@ NTSTATUS WINAPI wow64_NtQueryObject( UINT *args )
     case ObjectTypesInformation:   /* OBJECT_TYPES_INFORMATION */
     {
         OBJECT_TYPES_INFORMATION *info, *info32 = ptr;
-        /* assume at most 32 types, with an average 16-char name */
-        ULONG ret_size, size = 32 * (sizeof(OBJECT_TYPE_INFORMATION) + 16 * sizeof(WCHAR));
+        ULONG size = 8192, ret_size = 0;
+        int tries = 0;
 
-        info = Wow64AllocateTemp( size );
-        if (!(status = NtQueryObject( handle, class, info, size, &ret_size )))
+        if (len < sizeof(*info32))
+        {
+            if (retlen) *retlen = 8;
+            return STATUS_INFO_LENGTH_MISMATCH;
+        }
+
+        do
+        {
+            info = Wow64AllocateTemp( size );
+            status = NtQueryObject( handle, class, info, size, &ret_size );
+            if (status != STATUS_INFO_LENGTH_MISMATCH || ret_size <= size) break;
+            size = ret_size;
+        } while (++tries < 3);
+
+        if (!status)
         {
             OBJECT_TYPE_INFORMATION *type;
             OBJECT_TYPE_INFORMATION32 *type32;
@@ -1090,8 +1228,7 @@ NTSTATUS WINAPI wow64_NtQueryObject( UINT *args )
     }
 
     default:
-        FIXME( "unsupported class %u\n", class );
-        return STATUS_NOT_IMPLEMENTED;
+        return NtQueryObject( handle, class, ptr, len, retlen );
     }
 }
 
@@ -1121,6 +1258,19 @@ NTSTATUS WINAPI wow64_NtQuerySection( UINT *args )
 
     NTSTATUS status;
     SIZE_T ret_size = 0;
+
+    if (ret_ptr)
+    {
+        if ((ULONG_PTR)ret_ptr & 3) return STATUS_DATATYPE_MISALIGNMENT;
+        *(volatile ULONG *)ret_ptr = *(volatile ULONG *)ret_ptr;
+    }
+    if (size)
+    {
+        volatile char *p = ptr;
+        if (!p || (ULONG_PTR)p + size < (ULONG_PTR)p) return STATUS_ACCESS_VIOLATION;
+        p[0] = p[0];
+        p[size - 1] = p[size - 1];
+    }
 
     switch (class)
     {
@@ -1152,9 +1302,22 @@ NTSTATUS WINAPI wow64_NtQuerySection( UINT *args )
         }
         break;
     }
+    case SectionRelocationInformation:
+    case SectionOriginalBaseInformation:
+    {
+        ULONG_PTR val = 0;
+        ULONG *out32 = ptr;
+
+        if (size < sizeof(*out32)) return STATUS_INFO_LENGTH_MISMATCH;
+        if (!(status = NtQuerySection( handle, class, &val, sizeof(val), &ret_size )))
+        {
+            *out32 = (ULONG)val;
+            ret_size = sizeof(*out32);
+        }
+        break;
+    }
     default:
-	FIXME( "class %u not implemented\n", class );
-	return STATUS_NOT_IMPLEMENTED;
+        return STATUS_INVALID_INFO_CLASS;
     }
     put_size( ret_ptr, ret_size );
     return status;
@@ -1428,6 +1591,8 @@ NTSTATUS WINAPI wow64_NtSetInformationJobObject( UINT *args )
     void *ptr = get_ptr( &args );
     ULONG len = get_ulong( &args );
 
+    if ((int)class < 1 || (int)class > 51) return STATUS_INVALID_INFO_CLASS;
+
     switch (class)
     {
     case JobObjectBasicLimitInformation:   /* JOBOBJECT_BASIC_LIMIT_INFORMATION */
@@ -1438,11 +1603,10 @@ NTSTATUS WINAPI wow64_NtSetInformationJobObject( UINT *args )
             return NtSetInformationJobObject( handle, class, job_basic_limit_info_32to64( &info, ptr ),
                                               sizeof(info) );
         }
-        else return STATUS_INVALID_PARAMETER;
+        else return STATUS_INFO_LENGTH_MISMATCH;
 
     case JobObjectBasicUIRestrictions:
-        FIXME( "unsupported class JobObjectBasicUIRestrictions\n" );
-        return STATUS_SUCCESS;
+        return NtSetInformationJobObject( handle, class, ptr, len );
 
     case JobObjectAssociateCompletionPortInformation:   /* JOBOBJECT_ASSOCIATE_COMPLETION_PORT */
         if (len == sizeof(JOBOBJECT_ASSOCIATE_COMPLETION_PORT32))
@@ -1454,7 +1618,7 @@ NTSTATUS WINAPI wow64_NtSetInformationJobObject( UINT *args )
             info.CompletionPort = LongToHandle( info32->CompletionPort );
             return NtSetInformationJobObject( handle, class, &info, sizeof(info) );
         }
-        else return STATUS_INVALID_PARAMETER;
+        else return STATUS_INFO_LENGTH_MISMATCH;
 
     case JobObjectExtendedLimitInformation:   /* JOBOBJECT_EXTENDED_LIMIT_INFORMATION */
         if (len == sizeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION32))
@@ -1472,10 +1636,9 @@ NTSTATUS WINAPI wow64_NtSetInformationJobObject( UINT *args )
                                                                            &info32->BasicLimitInformation ),
                                               sizeof(info) );
         }
-        else return STATUS_INVALID_PARAMETER;
+        else return STATUS_INFO_LENGTH_MISMATCH;
 
     default:
-        if (class >= MaxJobObjectInfoClass) return STATUS_INVALID_PARAMETER;
         FIXME( "unsupported class %u\n", class );
         return STATUS_NOT_IMPLEMENTED;
     }
@@ -1492,15 +1655,7 @@ NTSTATUS WINAPI wow64_NtSetInformationObject( UINT *args )
     void *ptr = get_ptr( &args );
     ULONG len = get_ulong( &args );
 
-    switch (class)
-    {
-    case ObjectHandleFlagInformation:   /* OBJECT_HANDLE_FLAG_INFORMATION */
-        return NtSetInformationObject( handle, class, ptr, len );
-
-    default:
-        FIXME( "unsupported class %u\n", class );
-        return STATUS_NOT_IMPLEMENTED;
-    }
+    return NtSetInformationObject( handle, class, ptr, len );
 }
 
 
@@ -1550,6 +1705,50 @@ NTSTATUS WINAPI wow64_NtSetTimer( UINT *args )
 
     return NtSetTimer( handle, when, apc_32to64( apc ), apc_param_32to64( apc, apc_param ),
                        resume, period, state );
+}
+
+
+/**********************************************************************
+ *           wow64_NtSetTimer2
+ */
+NTSTATUS WINAPI wow64_NtSetTimer2( UINT *args )
+{
+    HANDLE handle = get_handle( &args );
+    LARGE_INTEGER *due_time = get_ptr( &args );
+    LARGE_INTEGER *period = get_ptr( &args );
+    T2_SET_PARAMETERS *params = get_ptr( &args );
+
+    return NtSetTimer2( handle, due_time, period, params );
+}
+
+
+/**********************************************************************
+ *           wow64_NtSetTimerEx
+ */
+NTSTATUS WINAPI wow64_NtSetTimerEx( UINT *args )
+{
+    HANDLE handle = get_handle( &args );
+    TIMER_SET_INFORMATION_CLASS class = get_ulong( &args );
+    void *info = get_ptr( &args );
+    ULONG len = get_ulong( &args );
+
+    if (class != TimerSetCoalescableTimer) return STATUS_INVALID_INFO_CLASS;
+    if (len != sizeof(TIMER_SET_COALESCABLE_TIMER_INFO32)) return STATUS_INFO_LENGTH_MISMATCH;
+    if (!info) return STATUS_ACCESS_VIOLATION;
+    if ((ULONG_PTR)info & 3) return STATUS_DATATYPE_MISALIGNMENT;
+    {
+        TIMER_SET_COALESCABLE_TIMER_INFO32 *info32 = info;
+        TIMER_SET_COALESCABLE_TIMER_INFO info64;
+
+        info64.DueTime         = info32->DueTime;
+        info64.TimerApcRoutine = apc_32to64( info32->TimerApcRoutine );
+        info64.TimerContext    = apc_param_32to64( info32->TimerApcRoutine, info32->TimerContext );
+        info64.WakeContext     = ULongToPtr( info32->WakeContext );
+        info64.Period          = info32->Period;
+        info64.TolerableDelay  = info32->TolerableDelay;
+        info64.PreviousState   = ULongToPtr( info32->PreviousState );
+        return NtSetTimerEx( handle, class, &info64, sizeof(info64) );
+    }
 }
 
 
@@ -1701,6 +1900,9 @@ NTSTATUS WINAPI wow64_NtWaitForDebugEvent( UINT *args )
     ULONG i;
     DBGUI_WAIT_STATE_CHANGE state;
     NTSTATUS status;
+
+    if (!state32) return STATUS_ACCESS_VIOLATION;
+    memset( state32, 0, sizeof(*state32) );
 
     do
     {

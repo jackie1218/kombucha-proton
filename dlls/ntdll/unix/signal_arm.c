@@ -975,12 +975,16 @@ static void fpe_handler( int signal, siginfo_t *siginfo, void *sigcontext )
  */
 static void int_handler( int signal, siginfo_t *siginfo, void *sigcontext )
 {
+    struct ntdll_thread_data *data = ntdll_get_thread_data();
+    void *prev_jmp_buf = data->jmp_buf;
     HANDLE handle;
 
     if (!p__wine_ctrl_routine) return;
+    data->jmp_buf = NULL;
     if (!NtCreateThreadEx( &handle, THREAD_ALL_ACCESS, NULL, NtCurrentProcess(),
                            p__wine_ctrl_routine, 0 /* CTRL_C_EVENT */, 0, 0, 0, 0, NULL ))
         NtClose( handle );
+    data->jmp_buf = prev_jmp_buf;
 }
 
 
@@ -1019,8 +1023,11 @@ static void quit_handler( int signal, siginfo_t *siginfo, void *sigcontext )
 static void usr1_handler( int signal, siginfo_t *siginfo, void *sigcontext )
 {
     ucontext_t *ucontext = sigcontext;
+    struct ntdll_thread_data *data = ntdll_get_thread_data();
+    void *prev_jmp_buf = data->jmp_buf;
     CONTEXT context;
 
+    data->jmp_buf = NULL;
     if (is_inside_syscall( SP_sig(ucontext) ))
     {
         context.ContextFlags = CONTEXT_FULL | CONTEXT_EXCEPTION_REQUEST;
@@ -1035,6 +1042,7 @@ static void usr1_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         wait_suspend( &context );
         restore_context( &context, sigcontext );
     }
+    data->jmp_buf = prev_jmp_buf;
 }
 
 

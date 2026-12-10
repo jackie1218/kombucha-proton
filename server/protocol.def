@@ -1219,6 +1219,7 @@ struct cpu_topology_override
 /* Retrieve information about a process */
 @REQ(get_process_info)
     obj_handle_t handle;           /* process handle */
+    unsigned int access;           /* required access rights (0 = QUERY_LIMITED) */
 @REPLY
     process_id_t pid;              /* server process id */
     process_id_t ppid;             /* server process id of parent */
@@ -1278,13 +1279,20 @@ struct cpu_topology_override
     int          base_priority; /* process base priority */
     int          disable_boost; /* disable process priority boost */
     obj_handle_t token;        /* primary token */
+    unsigned int error_mode;   /* default hard error mode */
+    unsigned int debug_flags;  /* debug flags */
+    unsigned int power_throttling_control; /* power throttling control mask */
+    unsigned int power_throttling_state;   /* power throttling state mask */
     int          mask;         /* setting mask (see below) */
 @END
-#define SET_PROCESS_INFO_PRIORITY      0x01
-#define SET_PROCESS_INFO_BASE_PRIORITY 0x02
-#define SET_PROCESS_INFO_DISABLE_BOOST 0x04
-#define SET_PROCESS_INFO_AFFINITY      0x08
-#define SET_PROCESS_INFO_TOKEN         0x10
+#define SET_PROCESS_INFO_PRIORITY         0x01
+#define SET_PROCESS_INFO_BASE_PRIORITY    0x02
+#define SET_PROCESS_INFO_DISABLE_BOOST    0x04
+#define SET_PROCESS_INFO_AFFINITY         0x08
+#define SET_PROCESS_INFO_TOKEN            0x10
+#define SET_PROCESS_INFO_ERROR_MODE       0x20
+#define SET_PROCESS_INFO_DEBUG_FLAGS      0x40
+#define SET_PROCESS_INFO_POWER_THROTTLING 0x80
 
 
 /* Retrieve information about a thread */
@@ -1359,6 +1367,7 @@ struct cpu_topology_override
 /* Resume a thread */
 @REQ(resume_thread)
     obj_handle_t handle;       /* thread handle */
+    int          alert;        /* also alert the thread (NtAlertResumeThread) */
 @REPLY
     int          count;        /* new suspend count */
 @END
@@ -1438,6 +1447,7 @@ struct cpu_topology_override
 /* Open a handle to a process */
 @REQ(open_process)
     process_id_t pid;          /* process id to open */
+    thread_id_t  tid;          /* optional thread id to open owning process */
     unsigned int access;       /* wanted access rights */
     unsigned int attributes;   /* object attributes */
 @REPLY
@@ -1448,6 +1458,7 @@ struct cpu_topology_override
 /* Open a handle to a thread */
 @REQ(open_thread)
     thread_id_t  tid;          /* thread id to open */
+    process_id_t pid;          /* optional owning process id */
     unsigned int access;       /* wanted access rights */
     unsigned int attributes;   /* object attributes */
 @REPLY
@@ -1715,6 +1726,7 @@ enum server_fd_type
     obj_handle_t handle;        /* handle to the file */
     file_pos_t   offset;        /* offset of start of lock */
     file_pos_t   count;         /* count of bytes to lock */
+    unsigned int key;           /* lock key */
     int          shared;        /* shared or exclusive lock? */
     int          wait;          /* do we want to wait? */
 @REPLY
@@ -1728,6 +1740,17 @@ enum server_fd_type
     obj_handle_t handle;        /* handle to the file */
     file_pos_t   offset;        /* offset of start of unlock */
     file_pos_t   count;         /* count of bytes to unlock */
+    unsigned int key;           /* lock key */
+@END
+
+
+/* Check if a byte range conflicts with file locks */
+@REQ(check_file_lock)
+    obj_handle_t handle;        /* handle to the file */
+    file_pos_t   offset;        /* offset of start of range */
+    file_pos_t   count;         /* count of bytes */
+    unsigned int key;           /* lock key */
+    int          write;         /* write operation (vs read)? */
 @END
 
 
@@ -1902,6 +1925,7 @@ enum server_fd_type
 @REPLY
     client_ptr_t base;          /* view base address */
     mem_size_t   size;          /* view size */
+    unsigned int flags;         /* MEMORY_IMAGE_INFORMATION ImageFlags */
 @END
 
 
@@ -2114,8 +2138,9 @@ struct process_info
 /* Enumerate registry subkeys */
 @REQ(enum_key)
     obj_handle_t hkey;         /* handle to registry key */
-    int          index;        /* index of subkey (or -1 for current key) */
+    int          index;        /* index of subkey */
     int          info_class;   /* requested information class */
+    int          query;        /* non-zero for NtQueryKey, zero for NtEnumerateKey */
 @REPLY
     int          subkeys;      /* number of subkeys */
     int          max_subkey;   /* longest subkey name */
@@ -2124,10 +2149,19 @@ struct process_info
     int          max_value;    /* longest value name */
     int          max_data;     /* longest value data */
     timeout_t    modif;        /* last modification time */
+    unsigned int flags;        /* key flags / virtualization / handle tags / trust */
     data_size_t  total;        /* total length needed for full name and class */
     data_size_t  namelen;      /* length of key name in bytes */
     VARARG(name,unicode_str,namelen);  /* key name */
     VARARG(class,unicode_str);         /* class name */
+@END
+
+
+/* Set registry key information */
+@REQ(set_key_info)
+    obj_handle_t hkey;         /* handle to registry key */
+    int          info_class;   /* KEY_SET_INFORMATION_CLASS */
+    VARARG(data,bytes);        /* info buffer */
 @END
 
 
@@ -2176,7 +2210,19 @@ struct process_info
 /* Load a registry branch from a file */
 @REQ(load_registry)
     obj_handle_t file;         /* file to load from */
+    unsigned int flags;        /* load flags (REG_APP_HIVE, etc.) */
+    unsigned int access;       /* desired access for app hive root handle */
     VARARG(objattr,object_attributes); /* object attributes */
+@REPLY
+    obj_handle_t hkey;         /* opened root handle for REG_APP_HIVE */
+@END
+
+
+/* Restore a registry branch from a file */
+@REQ(restore_registry)
+    obj_handle_t hkey;         /* target key */
+    obj_handle_t file;         /* file to restore from */
+    unsigned int flags;        /* restore flags */
 @END
 
 
@@ -2209,6 +2255,10 @@ enum prefix_type
     obj_handle_t event;        /* event to set */
     int          subtree;      /* should we watch the whole subtree? */
     unsigned int filter;       /* things to watch */
+    apc_param_t  user;         /* client async_fileio callback */
+    apc_param_t  iosb;         /* client IO_STATUS_BLOCK address */
+    apc_param_t  apc;          /* optional user APC routine */
+    apc_param_t  apc_context;  /* optional user APC context */
 @END
 
 
@@ -2246,8 +2296,31 @@ enum prefix_type
     client_ptr_t callback;      /* callback function */
     client_ptr_t arg;           /* callback argument */
     int          period;        /* timer period in ms */
+    int          allow_irtimer; /* 1 for NtSetTimerEx (accepts both Timer and IRTimer) */
 @REPLY
     int          signaled;      /* was the timer signaled before this call ? */
+@END
+
+/* Create a Timer2 (IRTimer) */
+@REQ(create_timer2)
+    unsigned int access;        /* wanted access rights */
+    unsigned int attributes;    /* timer2 attributes */
+    VARARG(objattr,object_attributes); /* object attributes */
+@REPLY
+    obj_handle_t handle;        /* handle to the timer2 */
+@END
+
+/* Set a Timer2 (IRTimer) */
+@REQ(set_timer2)
+    obj_handle_t handle;        /* handle to the timer2 */
+    timeout_t    expire;        /* next expiration time */
+    timeout_t    period;        /* period in 100ns units */
+    timeout_t    tolerance;     /* no-wake tolerance in 100ns units */
+@END
+
+/* Cancel a Timer2 (IRTimer) */
+@REQ(cancel_timer2)
+    obj_handle_t handle;        /* handle to the timer2 */
 @END
 
 /* Cancel a waitable timer */
@@ -2656,6 +2729,13 @@ enum message_type
 @REQ(set_named_pipe_info)
     obj_handle_t   handle;
     unsigned int   flags;
+@END
+
+/* Set named pipe remote information by handle */
+@REQ(set_named_pipe_remote_info)
+    obj_handle_t   handle;
+    timeout_t      collect_data_time;
+    unsigned int   max_collection_count;
 @END
 
 /* Create a window */
@@ -3473,16 +3553,20 @@ enum caret_state
 
 /* Create a security token */
 @REQ(create_token)
-    struct luid    token_id;
+    struct luid    auth_id;        /* authentication id */
+    struct luid    source_id;      /* token source id */
+    unsigned int   source_name_lo; /* token source name bytes 0..3 */
+    unsigned int   source_name_hi; /* token source name bytes 4..7 */
     unsigned int   access;         /* access rights to the new token */
     int            primary;        /* is the new token to be a primary one? */
     int            impersonation_level; /* impersonation level of the new token */
     abstime_t      expire;         /* expiration time */
     int            group_count;
-    int            primary_group;
     int            priv_count;
     /* VARARG(objattr,object_attributes);  */
     /* VARARG(user,sid); */
+    /* VARARG(owner,sid); */
+    /* VARARG(primary_group,sid); */
     /* VARARG(groups,sid); */
     /* VARARG(privs,luid_attr); */
     /* VARARG(dacl,acl); */
@@ -3526,6 +3610,7 @@ enum caret_state
     obj_handle_t  handle; /* handle to the token */
     int           disable_all; /* disable all privileges? */
     int           get_modified_state; /* get modified privileges? */
+    unsigned int  prev_len; /* caller PreviousState byte buffer length */
     VARARG(privileges,luid_attr); /* privileges to enable/disable/remove */
 @REPLY
     unsigned int  len; /* total length in bytes required to store token privileges */
@@ -3555,6 +3640,7 @@ enum caret_state
     unsigned int  access;        /* access rights to the new token */
     int           primary;       /* is the new token to be a primary one? */
     int           impersonation_level; /* impersonation level of the new token */
+    int           effective_only; /* strip disabled groups and privileges */
     VARARG(objattr,object_attributes); /* object attributes */
 @REPLY
     obj_handle_t  new_handle; /* duplicated handle */
@@ -3564,8 +3650,10 @@ enum caret_state
     obj_handle_t  handle;          /* handle to the token to duplicate */
     unsigned int  flags;           /* flags */
     data_size_t   privileges_size; /* size of privileges */
+    data_size_t   disable_sids_size; /* size of disable_sids */
     VARARG(privileges,luid_attr,privileges_size); /* privileges to remove from new token */
-    VARARG(disable_sids,sid);      /* array of groups to remove from new token */
+    VARARG(disable_sids,bytes,disable_sids_size); /* array of groups to disable in new token */
+    VARARG(restrict_sids,bytes);                  /* array of restricting SIDs */
 @REPLY
     obj_handle_t  new_handle;      /* filtered handle */
 @END
@@ -3593,6 +3681,7 @@ enum caret_state
 @REQ(get_token_groups)
     obj_handle_t    handle;       /* handle to the token */
     unsigned int    attr_mask;    /* mask for wanted attributes */
+    unsigned int    which;        /* 0=groups, 1=restricted_sids, 2=capabilities */
 @REPLY
     data_size_t     attr_len;     /* length needed to store attrs */
     data_size_t     sid_len;      /* length needed to store sids */
@@ -3615,6 +3704,7 @@ enum caret_state
 @REQ(set_security_object)
     obj_handle_t    handle;       /* handle to the object */
     unsigned int    security_info; /* which parts of security descriptor to set */
+    unsigned int    sd_status;    /* client capture error status if sd is absent/invalid */
     VARARG(sd,security_descriptor); /* security descriptor to set */
 @END
 
@@ -3690,6 +3780,8 @@ struct handle_info
 /* Create a directory object */
 @REQ(create_directory)
     unsigned int   access;        /* access flags */
+    obj_handle_t   shadow;        /* optional shadow directory handle */
+    unsigned int   flags;         /* directory creation flags */
     VARARG(objattr,object_attributes); /* object attributes */
 @REPLY
     obj_handle_t   handle;        /* handle to the directory */
@@ -3763,6 +3855,11 @@ struct handle_info
     unsigned int   access;        /* granted access mask */
     unsigned int   ref_count;     /* object ref count */
     unsigned int   handle_count;  /* object handle count */
+    unsigned int   attributes;    /* object and handle attributes */
+    timeout_t      creation_time; /* object creation time */
+    unsigned int   name_len;      /* full name length in bytes */
+    unsigned int   type_len;      /* type name length in bytes */
+    unsigned int   sd_len;        /* security descriptor length in bytes */
 @END
 
 
@@ -3787,6 +3884,7 @@ struct handle_info
 @REQ(get_object_types)
 @REPLY
     int            count;          /* total count of object types */
+    data_size_t    total_size;     /* total buffer size required */
     VARARG(info,object_types_info); /* type information */
 @END
 
@@ -3905,6 +4003,7 @@ struct handle_info
 @REPLY
     struct luid    token_id;      /* locally-unique identifier of the token */
     struct luid    modified_id;   /* locally-unique identifier of the modified version of the token */
+    struct luid    auth_id;       /* authentication id */
     unsigned int   session_id;    /* token session id */
     int            primary;       /* is the token primary or impersonation? */
     int            impersonation_level; /* level of impersonation */
@@ -3912,7 +4011,18 @@ struct handle_info
     int            is_elevated;   /* is the token elevated as per GetTokenInformation(TokenElevation) */
     int            group_count;   /* the number of groups the token is a member of */
     int            privilege_count; /* the number of privileges the token has */
+    unsigned int   flags;         /* TOKEN_INFO_* bitmask */
 @END
+#define TOKEN_INFO_SANDBOX_INERT      0x0001
+#define TOKEN_INFO_HAS_RESTRICTIONS   0x0002
+#define TOKEN_INFO_IS_RESTRICTED      0x0004
+#define TOKEN_INFO_VIRT_ALLOWED       0x0008
+#define TOKEN_INFO_VIRT_ENABLED       0x0010
+#define TOKEN_INFO_UI_ACCESS          0x0020
+#define TOKEN_INFO_IS_APPCONTAINER    0x0040
+#define TOKEN_INFO_PRIVATE_NAMESPACE  0x0080
+#define TOKEN_INFO_IS_SANDBOXED       0x0100
+#define TOKEN_INFO_IS_APPSILO         0x0200
 
 
 /* Create a token which is an elevation counterpart to this token */
@@ -3986,11 +4096,70 @@ struct handle_info
 @END
 
 
+/* create a wait completion packet */
+@REQ(create_wait_completion_packet)
+    unsigned int access;          /* desired access */
+    VARARG(objattr,object_attributes); /* object attributes */
+@REPLY
+    obj_handle_t handle;          /* wait completion packet handle */
+@END
+
+
+/* associate a wait completion packet with an IOCP and target object */
+@REQ(associate_wait_completion_packet)
+    obj_handle_t packet;          /* wait completion packet handle */
+    apc_param_t  ckey;            /* key context */
+    apc_param_t  cvalue;          /* apc context */
+    apc_param_t  information;     /* IO status information */
+    obj_handle_t completion;      /* completion port handle */
+    obj_handle_t target;          /* target waitable object handle */
+    unsigned int status;          /* IO status */
+@REPLY
+    int          already_signaled;/* target was already signaled */
+@END
+
+
+/* cancel a wait completion packet */
+@REQ(cancel_wait_completion_packet)
+    obj_handle_t packet;          /* wait completion packet handle */
+    int          remove_signaled; /* remove already-queued completion entry */
+@END
+
+
+/* poll wait completion packets after client-side inproc sync signal */
+@REQ(poll_wait_completion_packets)
+    obj_handle_t handle;          /* signaled handle (optional) */
+    int          pulse;           /* 1 if called from PulseEvent */
+@END
+
+
+/* validate thread id ownership for NtAlertThreadByThreadId */
+@REQ(check_alert_tid)
+    thread_id_t  tid;             /* target thread id */
+@END
+
+
 /* associate object with completion port */
 @REQ(set_completion_info)
     obj_handle_t  handle;         /* object handle */
     apc_param_t   ckey;           /* completion key */
     obj_handle_t  chandle;        /* port handle */
+    int           replace;        /* replace existing completion port */
+@END
+
+/* get fd access/options/delete_pending metadata */
+@REQ(get_fd_info)
+    obj_handle_t  handle;         /* object handle */
+@REPLY
+    unsigned int  access;         /* granted access mask */
+    unsigned int  options;        /* fd options */
+    int           delete_pending; /* inode delete pending? */
+@END
+
+/* set fd mode options */
+@REQ(set_fd_mode)
+    obj_handle_t  handle;         /* object handle */
+    unsigned int  options;        /* new mode options */
 @END
 
 
@@ -4364,4 +4533,140 @@ enum fsync_type
 @REQ(fsync_free_shm_idx)
     unsigned int shm_idx;
 @REPLY
+@END
+
+
+/* Validate process handle access for VM operations */
+@REQ(check_vm_access)
+    obj_handle_t process;       /* process handle */
+    unsigned int access;        /* required access mask */
+@REPLY
+    int          is_self;       /* non-zero if handle refers to current process */
+@END
+
+
+/* Extend a file-backed writable section */
+@REQ(extend_mapping)
+    obj_handle_t handle;        /* section handle */
+    mem_size_t   size;          /* requested new section size */
+@REPLY
+    mem_size_t   size;          /* resulting section size */
+@END
+
+
+/* Get extended fixed-size information about a token */
+@REQ(get_token_ext_info)
+    obj_handle_t   handle;        /* handle to the token */
+    unsigned int   access;        /* required access (0 = TOKEN_QUERY, or TOKEN_QUERY_SOURCE) */
+@REPLY
+    struct luid    origin_id;     /* originating logon session id */
+    struct luid    source_id;     /* token source identifier */
+    abstime_t      expire;        /* token expiration time */
+    unsigned int   source_name_lo;/* token source name bytes 0..3 */
+    unsigned int   source_name_hi;/* token source name bytes 4..7 */
+    unsigned int   mandatory_policy; /* TokenMandatoryPolicy */
+    unsigned int   appcontainer_number; /* TokenAppContainerNumber */
+    unsigned int   flags;         /* TOKEN_INFO_* bitmask */
+@END
+
+
+/* Set token information */
+@REQ(set_token_info)
+    obj_handle_t   handle;        /* handle to the token */
+    unsigned int   info_class;    /* TOKEN_INFORMATION_CLASS */
+    unsigned int   val;           /* scalar ULONG value */
+    struct luid    luid_val;      /* LUID value (TokenOrigin) */
+    obj_handle_t   linked_handle; /* linked token handle (TokenLinkedToken) */
+    VARARG(data,bytes);           /* SID or audit policy bytes */
+@END
+
+
+/* Get token audit policy (requires SeSecurityPrivilege) */
+@REQ(get_token_audit_policy)
+    obj_handle_t   handle;        /* handle to the token */
+@REPLY
+    VARARG(policy,bytes);         /* 31-byte per-user audit policy */
+@END
+
+
+/* Create an AppContainer LowBox token */
+@REQ(create_lowbox_token)
+    obj_handle_t   token;            /* existing token handle */
+    unsigned int   access;           /* desired access */
+    unsigned int   capability_count; /* number of capability SIDs */
+    VARARG(objattr,object_attributes); /* object attributes, followed by package_sid, cap_attrs[], cap_sids */
+@REPLY
+    obj_handle_t   new_handle;       /* new lowbox token handle */
+@END
+
+
+/* Compare two security tokens semantically */
+@REQ(compare_tokens)
+    obj_handle_t   first;         /* first token handle */
+    obj_handle_t   second;        /* second token handle */
+@REPLY
+    int            equal;         /* non-zero if semantically equal */
+@END
+
+
+/* Retrieve extended information about a process */
+@REQ(get_process_extended_info)
+    obj_handle_t handle;           /* process handle */
+    unsigned int access;           /* required access rights (0 = QUERY_LIMITED) */
+@REPLY
+    timeout_t    sequence_number;  /* unique monotonic process sequence number */
+    unsigned int handle_count;     /* number of open handles */
+    unsigned int cookie;           /* per-process random non-zero cookie */
+    unsigned int error_mode;       /* process default hard error mode */
+    unsigned int flags;            /* GET_PROCESS_INFO_FLAG_* */
+    unsigned int power_throttling_control; /* power throttling control mask */
+    unsigned int power_throttling_state;   /* power throttling state mask */
+    unsigned int io_priority;      /* IO priority hint */
+    unsigned int page_priority;    /* memory page priority */
+@END
+#define GET_PROCESS_INFO_FLAG_TERMINATING 0x01
+#define GET_PROCESS_INFO_FLAG_WOW64       0x02
+
+
+/* Retrieve extended information about a thread */
+@REQ(get_thread_extended_info)
+    obj_handle_t handle;       /* thread handle */
+    unsigned int access;       /* required access rights */
+@REPLY
+    unsigned int ideal_processor;
+    unsigned int power_throttling_control;
+    unsigned int power_throttling_state;
+    unsigned int dynamic_code_policy;
+    unsigned int io_priority;
+    unsigned int page_priority;
+    unsigned int break_on_termination;
+@END
+
+
+/* Set extended information about a thread */
+@REQ(set_thread_extended_info)
+    obj_handle_t handle;       /* thread handle */
+    unsigned int mask;         /* fields to set */
+    unsigned int ideal_processor;
+    unsigned int power_throttling_control;
+    unsigned int power_throttling_state;
+    unsigned int dynamic_code_policy;
+    unsigned int io_priority;
+    unsigned int page_priority;
+    unsigned int break_on_termination;
+@REPLY
+    unsigned int prev_ideal_processor;
+@END
+#define SET_THREAD_EXT_IDEAL_PROCESSOR       0x01
+#define SET_THREAD_EXT_POWER_THROTTLING      0x02
+#define SET_THREAD_EXT_DYNAMIC_CODE_POLICY   0x04
+#define SET_THREAD_EXT_IO_PRIORITY           0x08
+#define SET_THREAD_EXT_PAGE_PRIORITY         0x10
+#define SET_THREAD_EXT_BREAK_ON_TERMINATION  0x20
+#define SET_THREAD_EXT_CPU_SETS              0x40
+
+
+/* Alert a thread */
+@REQ(alert_thread)
+    obj_handle_t handle;       /* thread handle */
 @END

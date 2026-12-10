@@ -51,6 +51,8 @@ struct type_descr completion_type =
     },
 };
 
+struct wait_completion_packet;
+
 struct comp_msg
 {
     struct   list queue_entry;
@@ -58,7 +60,11 @@ struct comp_msg
     apc_param_t   cvalue;
     apc_param_t   information;
     unsigned int  status;
+    struct wait_completion_packet *packet;
 };
+
+static void detach_comp_msg_packet( struct comp_msg *msg );
+static void poll_active_wait_completion_packets( void );
 
 struct completion_wait
 {
@@ -150,6 +156,7 @@ static void completion_wait_satisfied( struct object *obj, struct wait_queue_ent
     msg = LIST_ENTRY( msg_entry, struct comp_msg, queue_entry );
     --wait->completion->depth;
     list_remove( &msg->queue_entry );
+    detach_comp_msg_packet( msg );
     if (wait->msg) free( wait->msg );
     wait->msg = msg;
 }
@@ -191,6 +198,7 @@ static void completion_destroy( struct object *obj)
 
     LIST_FOR_EACH_ENTRY_SAFE( tmp, next, &completion->queue, struct comp_msg, queue_entry )
     {
+        detach_comp_msg_packet( tmp );
         free( tmp );
     }
 
@@ -212,12 +220,28 @@ static struct object *completion_get_sync( struct object *obj )
     return grab_object( completion->sync );
 }
 
+static void cancel_completion_wait_packets( struct completion *completion );
+
 static int completion_close_handle( struct object *obj, struct process *process, obj_handle_t handle )
 {
     struct completion *completion = (struct completion *)obj;
     struct completion_wait *wait, *wait_next;
+    struct comp_msg *tmp, *next;
 
     if (completion->obj.handle_count != 1) return 1;
+
+    cancel_completion_wait_packets( completion );
+
+    LIST_FOR_EACH_ENTRY_SAFE( tmp, next, &completion->queue, struct comp_msg, queue_entry )
+    {
+        if (tmp->packet)
+        {
+            list_remove( &tmp->queue_entry );
+            completion->depth--;
+            detach_comp_msg_packet( tmp );
+            free( tmp );
+        }
+    }
 
     LIST_FOR_EACH_ENTRY_SAFE( wait, wait_next, &completion->wait_queue, struct completion_wait, wait_queue_entry )
     {
@@ -295,19 +319,9 @@ struct completion *get_completion_obj( struct process *process, obj_handle_t han
     return (struct completion *) get_handle_obj( process, handle, access, &completion_ops );
 }
 
-void add_completion( struct completion *completion, apc_param_t ckey, apc_param_t cvalue,
-                     unsigned int status, apc_param_t information )
+static void enqueue_comp_msg( struct completion *completion, struct comp_msg *msg )
 {
-    struct comp_msg *msg = mem_alloc( sizeof( *msg ) );
     struct completion_wait *wait;
-
-    if (!msg)
-        return;
-
-    msg->ckey = ckey;
-    msg->cvalue = cvalue;
-    msg->status = status;
-    msg->information = information;
 
     list_add_tail( &completion->queue, &msg->queue_entry );
     completion->depth++;
@@ -317,6 +331,23 @@ void add_completion( struct completion *completion, apc_param_t ckey, apc_param_
         if (list_empty( &completion->queue )) return;
     }
     if (!list_empty( &completion->queue )) signal_sync( completion->sync );
+}
+
+void add_completion( struct completion *completion, apc_param_t ckey, apc_param_t cvalue,
+                     unsigned int status, apc_param_t information )
+{
+    struct comp_msg *msg = mem_alloc( sizeof( *msg ) );
+
+    if (!msg)
+        return;
+
+    msg->ckey = ckey;
+    msg->cvalue = cvalue;
+    msg->status = status;
+    msg->information = information;
+    msg->packet = NULL;
+
+    enqueue_comp_msg( completion, msg );
 }
 
 /* create a completion */
@@ -382,6 +413,8 @@ DECL_HANDLER(remove_completion)
 
     if (!completion) return;
 
+    poll_active_wait_completion_packets();
+
     entry = list_head( &completion->queue );
     if (req->alertable && !list_empty( &current->user_apc )
         && !(entry && current->completion_wait && current->completion_wait->completion == completion))
@@ -411,6 +444,7 @@ DECL_HANDLER(remove_completion)
         list_remove( entry );
         completion->depth--;
         msg = LIST_ENTRY( entry, struct comp_msg, queue_entry );
+        detach_comp_msg_packet( msg );
         reply->ckey = msg->ckey;
         reply->cvalue = msg->cvalue;
         reply->status = msg->status;
@@ -450,7 +484,432 @@ DECL_HANDLER(query_completion)
 
     if (!completion) return;
 
+    poll_active_wait_completion_packets();
     reply->depth = completion->depth;
 
     release_object( completion );
+}
+
+
+/* WaitCompletionPacket object implementation */
+
+#define WAIT_COMPLETION_PACKET_MODIFY_STATE 0x0001
+#define WAIT_COMPLETION_PACKET_ALL_ACCESS   (STANDARD_RIGHTS_REQUIRED | WAIT_COMPLETION_PACKET_MODIFY_STATE)
+
+static const WCHAR wait_completion_packet_name[] =
+    {'W','a','i','t','C','o','m','p','l','e','t','i','o','n','P','a','c','k','e','t'};
+
+struct type_descr wait_completion_packet_type =
+{
+    { wait_completion_packet_name, sizeof(wait_completion_packet_name) },
+    WAIT_COMPLETION_PACKET_ALL_ACCESS,
+    {
+        STANDARD_RIGHTS_READ,
+        STANDARD_RIGHTS_WRITE | WAIT_COMPLETION_PACKET_MODIFY_STATE,
+        STANDARD_RIGHTS_EXECUTE,
+        WAIT_COMPLETION_PACKET_ALL_ACCESS
+    },
+};
+
+enum wcp_state
+{
+    WCP_UNASSOCIATED = 0,
+    WCP_ASSOCIATED   = 1,
+    WCP_QUEUED       = 2,
+};
+
+struct wait_completion_packet
+{
+    struct object      obj;
+    enum wcp_state     state;
+    struct completion *completion;
+    struct object     *target;
+    struct object     *target_sync;
+    struct comp_msg   *msg;
+    apc_param_t        ckey;
+    apc_param_t        cvalue;
+    apc_param_t        information;
+    unsigned int       status;
+    int                inproc_client_signaled;
+    struct list        active_entry;
+};
+
+static struct list active_wait_packets = LIST_INIT( active_wait_packets );
+static unsigned int inproc_client_wcp_count = 0;
+static struct timeout_user *wcp_poll_timeout = NULL;
+
+static void wcp_dump( struct object *obj, int verbose );
+static void wcp_destroy( struct object *obj );
+
+static const struct object_ops wait_completion_packet_ops =
+{
+    sizeof(struct wait_completion_packet), /* size */
+    &wait_completion_packet_type,          /* type */
+    wcp_dump,                              /* dump */
+    NULL,                                  /* add_queue */
+    NULL,                                  /* remove_queue */
+    NULL,                                  /* signaled */
+    NULL,                                  /* satisfied */
+    no_signal,                             /* signal */
+    no_get_fd,                             /* get_fd */
+    default_get_sync,                      /* get_sync */
+    default_map_access,                    /* map_access */
+    default_get_sd,                        /* get_sd */
+    default_set_sd,                        /* set_sd */
+    default_get_full_name,                 /* get_full_name */
+    no_lookup_name,                        /* lookup_name */
+    directory_link_name,                   /* link_name */
+    default_unlink_name,                   /* unlink_name */
+    no_open_file,                          /* open_file */
+    no_kernel_obj_list,                    /* get_kernel_obj_list */
+    no_close_handle,                       /* close_handle */
+    wcp_destroy                            /* destroy */
+};
+
+static void wcp_poll_timeout_cb( void *private );
+
+static void update_wcp_poll_timer( void )
+{
+    if (inproc_client_wcp_count && !wcp_poll_timeout)
+        wcp_poll_timeout = add_timeout_user( -5 * 10000, wcp_poll_timeout_cb, NULL );
+    else if (!inproc_client_wcp_count && wcp_poll_timeout)
+    {
+        remove_timeout_user( wcp_poll_timeout );
+        wcp_poll_timeout = NULL;
+    }
+}
+
+static void wcp_unlink_associated( struct wait_completion_packet *pkt )
+{
+    assert( pkt->state == WCP_ASSOCIATED );
+    list_remove( &pkt->active_entry );
+    if (pkt->inproc_client_signaled)
+    {
+        pkt->inproc_client_signaled = 0;
+        assert( inproc_client_wcp_count > 0 );
+        inproc_client_wcp_count--;
+        update_wcp_poll_timer();
+    }
+    if (pkt->target_sync)
+    {
+        release_object( pkt->target_sync );
+        pkt->target_sync = NULL;
+    }
+    if (pkt->target)
+    {
+        release_object( pkt->target );
+        pkt->target = NULL;
+    }
+}
+
+static void detach_comp_msg_packet( struct comp_msg *msg )
+{
+    if (msg->packet)
+    {
+        struct wait_completion_packet *pkt = msg->packet;
+        msg->packet = NULL;
+        pkt->msg = NULL;
+        pkt->state = WCP_UNASSOCIATED;
+        if (pkt->completion)
+        {
+            release_object( pkt->completion );
+            pkt->completion = NULL;
+        }
+        release_object( pkt );
+    }
+}
+
+static void cancel_completion_wait_packets( struct completion *completion )
+{
+    struct wait_completion_packet *pkt, *next;
+
+    LIST_FOR_EACH_ENTRY_SAFE( pkt, next, &active_wait_packets, struct wait_completion_packet, active_entry )
+    {
+        if (pkt->completion != completion) continue;
+        wcp_unlink_associated( pkt );
+        pkt->state = WCP_UNASSOCIATED;
+        release_object( pkt->completion );
+        pkt->completion = NULL;
+    }
+}
+
+static void wcp_dump( struct object *obj, int verbose )
+{
+    struct wait_completion_packet *pkt = (struct wait_completion_packet *)obj;
+    assert( obj->ops == &wait_completion_packet_ops );
+    fprintf( stderr, "WaitCompletionPacket state=%d\n", pkt->state );
+}
+
+static void wcp_init( struct wait_completion_packet *pkt )
+{
+    pkt->state = WCP_UNASSOCIATED;
+    pkt->completion = NULL;
+    pkt->target = NULL;
+    pkt->target_sync = NULL;
+    pkt->msg = NULL;
+    pkt->inproc_client_signaled = 0;
+    list_init( &pkt->active_entry );
+}
+
+static void wcp_destroy( struct object *obj )
+{
+    struct wait_completion_packet *pkt = (struct wait_completion_packet *)obj;
+    assert( obj->ops == &wait_completion_packet_ops );
+    if (pkt->state == WCP_ASSOCIATED) wcp_unlink_associated( pkt );
+    if (pkt->completion) release_object( pkt->completion );
+}
+
+static int try_acquire_sync_nonblocking( struct object *sync )
+{
+    int ret = inproc_sync_try_acquire( sync );
+    if (ret >= 0) return ret;
+    if (sync->ops->signaled && sync->ops->signaled( sync, NULL ))
+    {
+        if (sync->ops->satisfied) sync->ops->satisfied( sync, NULL );
+        return 1;
+    }
+    return 0;
+}
+
+static int fire_wait_completion_packet( struct wait_completion_packet *pkt )
+{
+    struct completion *completion = pkt->completion;
+    struct comp_msg *msg = mem_alloc( sizeof(*msg) );
+
+    if (!msg) return 0;
+
+    if (pkt->state == WCP_ASSOCIATED) wcp_unlink_associated( pkt );
+
+    msg->ckey = pkt->ckey;
+    msg->cvalue = pkt->cvalue;
+    msg->status = pkt->status;
+    msg->information = pkt->information;
+    msg->packet = (struct wait_completion_packet *)grab_object( pkt );
+    pkt->msg = msg;
+    pkt->state = WCP_QUEUED;
+
+    enqueue_comp_msg( completion, msg );
+    return 1;
+}
+
+void notify_wait_completion_packets( struct object *sync )
+{
+    struct wait_completion_packet *pkt, *next;
+
+    LIST_FOR_EACH_ENTRY_SAFE( pkt, next, &active_wait_packets, struct wait_completion_packet, active_entry )
+    {
+        if (pkt->target_sync != sync) continue;
+        if (try_acquire_sync_nonblocking( sync ))
+            fire_wait_completion_packet( pkt );
+    }
+}
+
+static void poll_active_wait_completion_packets( void )
+{
+    struct wait_completion_packet *pkt, *next;
+
+    LIST_FOR_EACH_ENTRY_SAFE( pkt, next, &active_wait_packets, struct wait_completion_packet, active_entry )
+    {
+        if (try_acquire_sync_nonblocking( pkt->target_sync ))
+            fire_wait_completion_packet( pkt );
+    }
+}
+
+static void wcp_poll_timeout_cb( void *private )
+{
+    wcp_poll_timeout = NULL;
+    poll_active_wait_completion_packets();
+    update_wcp_poll_timer();
+}
+
+DECL_HANDLER(create_wait_completion_packet)
+{
+    struct wait_completion_packet *pkt;
+    struct unicode_str name;
+    struct object *root;
+    const struct security_descriptor *sd;
+    const struct object_attributes *objattr = get_req_object_attributes( &sd, &name, &root );
+
+    if (!objattr) return;
+
+    if ((pkt = create_named_object( root, &wait_completion_packet_ops, &name, objattr->attributes, sd )))
+    {
+        if (get_error() == STATUS_OBJECT_NAME_EXISTS)
+            reply->handle = alloc_handle( current->process, pkt, req->access, objattr->attributes );
+        else
+        {
+            wcp_init( pkt );
+            reply->handle = alloc_handle_no_access_check( current->process, pkt,
+                                                          req->access, objattr->attributes );
+        }
+        release_object( pkt );
+    }
+
+    if (root) release_object( root );
+}
+
+DECL_HANDLER(associate_wait_completion_packet)
+{
+    struct wait_completion_packet *pkt;
+    struct completion *completion;
+    struct object *target, *sync;
+
+    if (!(pkt = (struct wait_completion_packet *)get_handle_obj( current->process, req->packet,
+                                                                 WAIT_COMPLETION_PACKET_MODIFY_STATE,
+                                                                 &wait_completion_packet_ops )))
+        return;
+
+    if (!(completion = get_completion_obj( current->process, req->completion, IO_COMPLETION_MODIFY_STATE )))
+    {
+        release_object( pkt );
+        return;
+    }
+
+    if (!(target = get_handle_obj( current->process, req->target, SYNCHRONIZE, NULL )))
+    {
+        release_object( completion );
+        release_object( pkt );
+        return;
+    }
+
+    if (target->ops->type == &mutex_type || target->ops->type == &completion_type)
+    {
+        set_error( STATUS_INVALID_PARAMETER_3 );
+        goto done;
+    }
+
+    if (target->ops->get_sync)
+        sync = target->ops->get_sync( target );
+    else
+    {
+        set_error( STATUS_OBJECT_TYPE_MISMATCH );
+        goto done;
+    }
+
+    if (!sync)
+    {
+        set_error( STATUS_OBJECT_TYPE_MISMATCH );
+        goto done;
+    }
+
+    if (pkt->state != WCP_UNASSOCIATED)
+    {
+        release_object( sync );
+        set_error( STATUS_INVALID_PARAMETER_1 );
+        goto done;
+    }
+
+    pkt->completion  = (struct completion *)grab_object( completion );
+    pkt->ckey        = req->ckey;
+    pkt->cvalue      = req->cvalue;
+    pkt->status      = req->status;
+    pkt->information = req->information;
+
+    if (try_acquire_sync_nonblocking( sync ))
+    {
+        release_object( sync );
+        if (!fire_wait_completion_packet( pkt ))
+        {
+            release_object( pkt->completion );
+            pkt->completion = NULL;
+            goto done;
+        }
+        reply->already_signaled = 1;
+    }
+    else
+    {
+        pkt->state = WCP_ASSOCIATED;
+        pkt->target = grab_object( target );
+        pkt->target_sync = sync;
+        pkt->inproc_client_signaled = inproc_sync_is_client_signaled( sync );
+        list_add_tail( &active_wait_packets, &pkt->active_entry );
+        if (pkt->inproc_client_signaled)
+        {
+            inproc_client_wcp_count++;
+            update_wcp_poll_timer();
+        }
+        reply->already_signaled = 0;
+    }
+
+done:
+    release_object( target );
+    release_object( completion );
+    release_object( pkt );
+}
+
+DECL_HANDLER(cancel_wait_completion_packet)
+{
+    struct wait_completion_packet *pkt;
+
+    if (!(pkt = (struct wait_completion_packet *)get_handle_obj( current->process, req->packet,
+                                                                 WAIT_COMPLETION_PACKET_MODIFY_STATE,
+                                                                 &wait_completion_packet_ops )))
+        return;
+
+    if (pkt->state == WCP_ASSOCIATED && pkt->inproc_client_signaled)
+        poll_active_wait_completion_packets();
+
+    switch (pkt->state)
+    {
+    case WCP_UNASSOCIATED:
+        set_error( STATUS_CANCELLED );
+        break;
+    case WCP_ASSOCIATED:
+        wcp_unlink_associated( pkt );
+        pkt->state = WCP_UNASSOCIATED;
+        if (pkt->completion)
+        {
+            release_object( pkt->completion );
+            pkt->completion = NULL;
+        }
+        break;
+    case WCP_QUEUED:
+        if (req->remove_signaled)
+        {
+            struct completion *completion = pkt->completion;
+            struct comp_msg *msg = pkt->msg;
+            assert( completion && msg );
+            list_remove( &msg->queue_entry );
+            completion->depth--;
+            if (list_empty( &completion->queue )) reset_sync( completion->sync );
+            detach_comp_msg_packet( msg );
+            free( msg );
+        }
+        else
+        {
+            set_error( STATUS_PENDING );
+        }
+        break;
+    }
+
+    release_object( pkt );
+}
+
+DECL_HANDLER(poll_wait_completion_packets)
+{
+    if (req->pulse && req->handle)
+    {
+        struct object *obj = get_handle_obj( current->process, req->handle, 0, NULL );
+        if (obj)
+        {
+            struct object *sync = obj->ops->get_sync ? obj->ops->get_sync( obj ) : NULL;
+            if (sync)
+            {
+                int manual = inproc_sync_is_manual_event( sync );
+                struct wait_completion_packet *pkt, *next;
+                LIST_FOR_EACH_ENTRY_SAFE( pkt, next, &active_wait_packets,
+                                          struct wait_completion_packet, active_entry )
+                {
+                    if (pkt->target_sync != sync) continue;
+                    fire_wait_completion_packet( pkt );
+                    if (!manual) break;
+                }
+                release_object( sync );
+            }
+            release_object( obj );
+        }
+        clear_error();
+        return;
+    }
+    poll_active_wait_completion_packets();
 }

@@ -305,10 +305,12 @@ void *alloc_object( const struct object_ops *ops )
     struct object *obj = mem_alloc( ops->size );
     if (obj)
     {
-        obj->refcount     = 1;
-        obj->handle_count = 0;
-        obj->is_permanent = 0;
-        obj->ops          = ops;
+        obj->refcount      = 1;
+        obj->handle_count  = 0;
+        obj->is_permanent  = 0;
+        obj->is_exclusive  = 0;
+        obj->creation_time = current_time;
+        obj->ops           = ops;
         obj->name         = NULL;
         obj->sd           = NULL;
         list_init( &obj->wait_queue );
@@ -428,6 +430,66 @@ failed:
     return NULL;
 }
 
+static int has_prefix_ci( const struct unicode_str *str, const WCHAR *prefix, data_size_t prefix_len )
+{
+    if (!str || str->len < prefix_len) return 0;
+    return !memicmp_strW( str->str, prefix, prefix_len / sizeof(WCHAR) );
+}
+
+static int is_exact_or_subpath_ci( const struct unicode_str *str, const WCHAR *prefix, data_size_t prefix_len )
+{
+    if (!str || str->len < prefix_len) return 0;
+    if (memicmp_strW( str->str, prefix, prefix_len / sizeof(WCHAR) )) return 0;
+    return str->len == prefix_len || str->str[prefix_len / sizeof(WCHAR)] == '\\';
+}
+
+static int is_exact_name_ci( const struct unicode_str *str, const WCHAR *name, data_size_t name_len )
+{
+    return str && str->len == name_len && !memicmp_strW( str->str, name, name_len / sizeof(WCHAR) );
+}
+
+/* Wine emulates NtGetNlsSectionPtr (\NLS\), DefineDosDeviceW (\DosDevices\), smss (\KnownDlls),
+ * and ntoskrnl IoCreateSymbolicLink (\??\, \GLOBAL??\) from processes without SeCreatePermanentPrivilege. */
+static int is_wine_internal_permanent_path( struct object *parent, const struct object_ops *ops,
+                                            const struct unicode_str *name )
+{
+    static const WCHAR nlsW[] = {'\\','N','L','S','\\'};
+    static const WCHAR dosdevW[] = {'\\','D','o','s','D','e','v','i','c','e','s','\\'};
+    static const WCHAR qqW[] = {'\\','?','?','\\'};
+    static const WCHAR globalqqW[] = {'\\','G','L','O','B','A','L','?','?','\\'};
+    static const WCHAR knowndllsW[] = {'\\','K','n','o','w','n','D','l','l','s'};
+    static const WCHAR knowndlls32W[] = {'\\','K','n','o','w','n','D','l','l','s','3','2'};
+    static const WCHAR knowndllsarm32W[] = {'\\','K','n','o','w','n','D','l','l','s','A','r','m','3','2'};
+    static const WCHAR knowndlls_nameW[] = {'K','n','o','w','n','D','l','l','s'};
+    static const WCHAR knowndlls32_nameW[] = {'K','n','o','w','n','D','l','l','s','3','2'};
+    static const WCHAR knowndllsarm32_nameW[] = {'K','n','o','w','n','D','l','l','s','A','r','m','3','2'};
+
+    if (!parent)
+    {
+        if (ops->type == &mapping_type && has_prefix_ci( name, nlsW, sizeof(nlsW) ))
+            return 1;
+        if (ops->type == &symlink_type &&
+            (has_prefix_ci( name, dosdevW, sizeof(dosdevW) ) ||
+             has_prefix_ci( name, qqW, sizeof(qqW) ) ||
+             has_prefix_ci( name, globalqqW, sizeof(globalqqW) )))
+            return 1;
+        if (is_exact_or_subpath_ci( name, knowndllsW, sizeof(knowndllsW) ) ||
+            is_exact_or_subpath_ci( name, knowndlls32W, sizeof(knowndlls32W) ) ||
+            is_exact_or_subpath_ci( name, knowndllsarm32W, sizeof(knowndllsarm32W) ))
+            return 1;
+    }
+    else if (parent->name &&
+             (!parent->name->parent || !parent->name->parent->name))
+    {
+        struct unicode_str root_name = { parent->name->name, parent->name->len };
+        if (is_exact_name_ci( &root_name, knowndlls_nameW, sizeof(knowndlls_nameW) ) ||
+            is_exact_name_ci( &root_name, knowndlls32_nameW, sizeof(knowndlls32_nameW) ) ||
+            is_exact_name_ci( &root_name, knowndllsarm32_nameW, sizeof(knowndllsarm32_nameW) ))
+            return 1;
+    }
+    return 0;
+}
+
 /* create an object as named child under the specified parent */
 void *create_named_object( struct object *parent, const struct object_ops *ops,
                            const struct unicode_str *name, unsigned int attributes,
@@ -437,6 +499,15 @@ void *create_named_object( struct object *parent, const struct object_ops *ops,
     struct unicode_str new_name;
 
     clear_error();
+
+    if (current && current->process && (attributes & OBJ_PERMANENT) &&
+        !current->process->is_system &&
+        !thread_single_check_privilege( current, SeCreatePermanentPrivilege ) &&
+        !is_wine_internal_permanent_path( parent, ops, name ))
+    {
+        set_error( STATUS_PRIVILEGE_NOT_HELD );
+        return NULL;
+    }
 
     if (!name || !name->len)
     {
@@ -454,16 +525,19 @@ void *create_named_object( struct object *parent, const struct object_ops *ops,
 
         if (!new_name.len)
         {
-            if (attributes & OBJ_OPENIF && obj->ops == ops)
+            if (obj->ops != ops)
+            {
+                release_object( obj );
+                set_error( STATUS_OBJECT_TYPE_MISMATCH );
+                return NULL;
+            }
+            if (attributes & OBJ_OPENIF)
             {
                 set_error( STATUS_OBJECT_NAME_EXISTS );
                 return obj;
             }
             release_object( obj );
-            if (attributes & OBJ_OPENIF)
-                set_error( STATUS_OBJECT_TYPE_MISMATCH );
-            else
-                set_error( STATUS_OBJECT_NAME_COLLISION );
+            set_error( STATUS_OBJECT_NAME_COLLISION );
             return NULL;
         }
 
@@ -472,6 +546,7 @@ void *create_named_object( struct object *parent, const struct object_ops *ops,
         if (!new_obj) return NULL;
     }
 
+    if (attributes & OBJ_EXCLUSIVE) new_obj->is_exclusive = 1;
     if (attributes & OBJ_PERMANENT)
     {
         make_object_permanent( new_obj );
@@ -890,7 +965,7 @@ struct reserve *reserve_obj_associate_apc( struct process *process, obj_handle_t
 {
     struct reserve *reserve;
 
-    if (!(reserve = (struct reserve *)get_handle_obj( process, handle, 0, &apc_reserve_ops ))) return NULL;
+    if (!(reserve = (struct reserve *)get_handle_obj( process, handle, 0x0002, &apc_reserve_ops ))) return NULL;
     if (reserve->bound_obj)
     {
         release_object( reserve );

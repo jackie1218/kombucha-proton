@@ -445,8 +445,9 @@ unsigned int close_handle( struct process *process, obj_handle_t handle )
 }
 
 /* retrieve the object corresponding to one of the magic pseudo-handles */
-static inline struct object *get_magic_handle( obj_handle_t handle )
+static inline struct object *get_magic_handle( struct process *process, obj_handle_t handle )
 {
+    if (!current || process != current->process) return NULL;
     switch(handle)
     {
         case 0xfffffffa:  /* current thread impersonation token pseudo-handle */
@@ -472,8 +473,14 @@ struct object *get_handle_obj( struct process *process, obj_handle_t handle,
     struct handle_entry *entry;
     struct object *obj;
 
-    if (!(obj = get_magic_handle( handle )))
+    if (!(obj = get_magic_handle( process, handle )))
     {
+        if (current && process == current->process && handle == 0xfffffffb &&
+            (!ops || ops->type == &token_type))
+        {
+            set_error( STATUS_NO_TOKEN );
+            return NULL;
+        }
         if (!(entry = get_handle( process, handle )))
         {
             set_error( STATUS_INVALID_HANDLE );
@@ -504,7 +511,7 @@ unsigned int get_handle_access( struct process *process, obj_handle_t handle )
 {
     struct handle_entry *entry;
 
-    if (get_magic_handle( handle )) return ~RESERVED_ALL;  /* magic handles have all access rights */
+    if (get_magic_handle( process, handle )) return ~RESERVED_ALL;  /* magic handles have all access rights */
     if (!(entry = get_handle( process, handle ))) return 0;
     return entry->access & ~RESERVED_ALL;
 }
@@ -551,7 +558,7 @@ static int set_handle_flags( struct process *process, obj_handle_t handle,
     struct handle_entry *entry;
     unsigned int old_access;
 
-    if (get_magic_handle( handle ))
+    if (get_magic_handle( process, handle ))
     {
         /* we can retrieve but not set info for magic handles */
         if (mask) set_error( STATUS_ACCESS_DENIED );
@@ -559,7 +566,7 @@ static int set_handle_flags( struct process *process, obj_handle_t handle,
     }
     if (!(entry = get_handle( process, handle )))
     {
-        set_error( STATUS_INVALID_HANDLE );
+        set_error( mask ? STATUS_ACCESS_DENIED : STATUS_INVALID_HANDLE );
         return -1;
     }
     old_access = entry->access;
@@ -576,9 +583,21 @@ obj_handle_t duplicate_handle( struct process *src, obj_handle_t src_handle, str
     obj_handle_t res;
     struct handle_entry *entry;
     unsigned int src_access, src_flags;
-    struct object *obj = get_handle_obj( src, src_handle, 0, NULL );
+    struct object *obj;
 
-    if (!obj) return 0;
+    if (!(options & DUPLICATE_SAME_ACCESS) && (access & 0x0ce00000))
+    {
+        set_error( STATUS_ACCESS_DENIED );
+        return 0;
+    }
+
+    if (current && src == current->process && src_handle == 0xfffffffb && !current->token)
+    {
+        set_error( STATUS_NO_TOKEN );
+        return 0;
+    }
+
+    if (!(obj = get_handle_obj( src, src_handle, 0, NULL ))) return 0;
     if ((entry = get_handle( src, src_handle )))
         src_access = entry->access;
     else  /* pseudo-handle, give it full access */
@@ -595,7 +614,7 @@ obj_handle_t duplicate_handle( struct process *src, obj_handle_t src_handle, str
     if (access & ~src_access)
     {
         if ((current->token && !check_object_access( current->token, obj, &access )) ||
-            !check_object_access( dst->token, obj, &access ))
+            (dst && !check_object_access( dst->token, obj, &access )))
         {
             release_object( obj );
             return 0;
@@ -603,6 +622,14 @@ obj_handle_t duplicate_handle( struct process *src, obj_handle_t src_handle, str
 
         if (options & DUPLICATE_MAKE_GLOBAL)
             res = alloc_global_handle( obj, access );
+        else if ((options & DUPLICATE_CLOSE_SOURCE) && src == dst &&
+                 entry && !(entry->access & RESERVED_CLOSE_PROTECT))
+        {
+            if (attr & OBJ_INHERIT) access |= RESERVED_INHERIT;
+            if (attr & OBJ_PROTECT_CLOSE) access |= RESERVED_CLOSE_PROTECT;
+            entry->access = access;
+            res = src_handle;
+        }
         else
             res = alloc_handle_no_access_check( dst, obj, access, attr );
     }
@@ -614,6 +641,7 @@ obj_handle_t duplicate_handle( struct process *src, obj_handle_t src_handle, str
                  entry && !(entry->access & RESERVED_CLOSE_PROTECT))
         {
             if (attr & OBJ_INHERIT) access |= RESERVED_INHERIT;
+            if (attr & OBJ_PROTECT_CLOSE) access |= RESERVED_CLOSE_PROTECT;
             entry->access = access;
             res = src_handle;
         }
@@ -621,8 +649,13 @@ obj_handle_t duplicate_handle( struct process *src, obj_handle_t src_handle, str
             res = alloc_handle_entry( dst, obj, access, attr );
     }
 
-    if (res && (options & DUPLICATE_SAME_ATTRIBUTES))
-        set_handle_flags( dst, res, ~0u, src_flags );
+    if (res && dst)
+    {
+        if (options & DUPLICATE_SAME_ATTRIBUTES)
+            set_handle_flags( dst, res, ~0u, src_flags );
+        else if (attr & OBJ_PROTECT_CLOSE)
+            set_handle_flags( dst, res, HANDLE_FLAG_PROTECT_FROM_CLOSE, HANDLE_FLAG_PROTECT_FROM_CLOSE );
+    }
 
     release_object( obj );
     return res;
@@ -684,37 +717,102 @@ DECL_HANDLER(set_handle_info)
 DECL_HANDLER(dup_handle)
 {
     struct process *src, *dst = NULL;
+    unsigned int options = req->options & (DUPLICATE_CLOSE_SOURCE | DUPLICATE_SAME_ACCESS |
+                                           DUPLICATE_SAME_ATTRIBUTES | DUPLICATE_MAKE_GLOBAL);
 
     reply->handle = 0;
-    if ((src = get_process_from_handle( req->src_process, PROCESS_DUP_HANDLE )))
+    if (!(src = get_process_from_handle( req->src_process, PROCESS_DUP_HANDLE ))) return;
+
+    if (options & DUPLICATE_MAKE_GLOBAL)
     {
-        if (req->options & DUPLICATE_MAKE_GLOBAL)
+        if (!(options & DUPLICATE_SAME_ACCESS) && (req->access & 0x0ce00000))
         {
-            reply->handle = duplicate_handle( src, req->src_handle, NULL,
-                                              req->access, req->attributes, req->options );
+            set_error( STATUS_ACCESS_DENIED );
+            release_object( src );
+            return;
         }
-        else if ((dst = get_process_from_handle( req->dst_process, PROCESS_DUP_HANDLE )))
-        {
-            reply->handle = duplicate_handle( src, req->src_handle, dst,
-                                              req->access, req->attributes, req->options );
-            release_object( dst );
-        }
-        /* close the handle no matter what happened */
-        if ((req->options & DUPLICATE_CLOSE_SOURCE) && (src != dst || req->src_handle != reply->handle))
-            close_handle( src, req->src_handle );
-        release_object( src );
+        reply->handle = duplicate_handle( src, req->src_handle, NULL,
+                                          req->access, req->attributes, options );
     }
+    else if (!req->dst_process)
+    {
+        if (options & DUPLICATE_CLOSE_SOURCE)
+        {
+            if (!get_magic_handle( src, req->src_handle ))
+            {
+                unsigned int err = close_handle( src, req->src_handle );
+                if (err && err != STATUS_HANDLE_NOT_CLOSABLE) set_error( err );
+            }
+        }
+        else set_error( STATUS_INVALID_PARAMETER );
+        release_object( src );
+        return;
+    }
+    else if ((dst = get_process_from_handle( req->dst_process, PROCESS_DUP_HANDLE )))
+    {
+        if (!(options & DUPLICATE_SAME_ACCESS) && (req->access & 0x0ce00000))
+        {
+            set_error( STATUS_ACCESS_DENIED );
+            release_object( dst );
+            release_object( src );
+            return;
+        }
+        reply->handle = duplicate_handle( src, req->src_handle, dst,
+                                          req->access, req->attributes, options );
+        release_object( dst );
+    }
+
+    /* close the handle no matter what happened (ignoring close status) */
+    if ((options & DUPLICATE_CLOSE_SOURCE) && (src != dst || req->src_handle != reply->handle))
+    {
+        unsigned int saved_err = get_error();
+        if (!get_magic_handle( src, req->src_handle ))
+            close_handle( src, req->src_handle );
+        set_error( saved_err );
+    }
+    release_object( src );
 }
 
 DECL_HANDLER(get_object_info)
 {
     struct object *obj;
+    struct handle_entry *entry;
+    const struct security_descriptor *sd;
+    data_size_t name_len = 0;
 
     if (!(obj = get_handle_obj( current->process, req->handle, 0, NULL ))) return;
 
     reply->access = get_handle_access( current->process, req->handle );
     reply->ref_count = obj->refcount;
     reply->handle_count = obj->handle_count;
+    reply->attributes = 0;
+    if (obj->is_permanent) reply->attributes |= OBJ_PERMANENT;
+    if (obj->is_exclusive) reply->attributes |= OBJ_EXCLUSIVE;
+    if ((entry = get_handle( current->process, req->handle )))
+    {
+        if (entry->access & RESERVED_INHERIT) reply->attributes |= OBJ_INHERIT;
+        if (entry->access & RESERVED_CLOSE_PROTECT) reply->attributes |= OBJ_PROTECT_CLOSE;
+    }
+    reply->creation_time = obj->creation_time;
+    if (obj->ops->get_full_name)
+    {
+        WCHAR *name = obj->ops->get_full_name( obj, 0, &name_len );
+        free( name );
+        clear_error();
+    }
+    else if (obj->name)
+    {
+        struct object *ptr = obj;
+        while (ptr && ptr->name)
+        {
+            name_len += ptr->name->len + sizeof(WCHAR);
+            ptr = ptr->name->parent;
+        }
+    }
+    reply->name_len = name_len;
+    reply->type_len = obj->ops->type->name.len;
+    sd = obj->ops->get_sd ? obj->ops->get_sd( obj ) : obj->sd;
+    reply->sd_len = sd ? (sizeof(*sd) + sd->owner_len + sd->group_len + sd->sacl_len + sd->dacl_len) : 0;
     release_object( obj );
 }
 
@@ -736,25 +834,45 @@ DECL_HANDLER(set_security_object)
     const struct security_descriptor *sd = get_req_data();
     struct object *obj;
     unsigned int access = 0;
+    unsigned int info = req->security_info;
 
-    if (!sd_is_valid( sd, sd_size ))
+    /* Exact Windows 11 access-mask mapping for NtSetSecurityObject */
+    if (info & 0x00010013) /* OWNER | GROUP | LABEL | BACKUP */
+        access |= WRITE_OWNER;
+    if (info & 0x000100A4) /* DACL | ATTRIBUTE | PROCESS_TRUST_LABEL | BACKUP */
+        access |= WRITE_DAC;
+    if ((info & 0x00010148) || /* SACL | SCOPE | ACCESS_FILTER | BACKUP */
+        ((info & 0x50000000) && (info & 0x000001F8))) /* (UN)PROTECTED_SACL with SACL-family bit */
+        access |= ACCESS_SYSTEM_SECURITY;
+
+    /* Reference handle FIRST before validating security descriptor */
+    if (!(obj = get_handle_obj( current->process, req->handle, access, NULL ))) return;
+
+    if (req->sd_status)
     {
-        set_error( STATUS_ACCESS_VIOLATION );
+        set_error( req->sd_status );
+        release_object( obj );
         return;
     }
 
-    if (req->security_info & OWNER_SECURITY_INFORMATION ||
-        req->security_info & GROUP_SECURITY_INFORMATION ||
-        req->security_info & LABEL_SECURITY_INFORMATION)
-        access |= WRITE_OWNER;
-    if (req->security_info & SACL_SECURITY_INFORMATION)
-        access |= ACCESS_SYSTEM_SECURITY;
-    if (req->security_info & DACL_SECURITY_INFORMATION)
-        access |= WRITE_DAC;
+    if (!sd_is_valid( sd, sd_size ))
+    {
+        set_error( STATUS_INVALID_SECURITY_DESCR );
+        release_object( obj );
+        return;
+    }
 
-    if (!(obj = get_handle_obj( current->process, req->handle, access, NULL ))) return;
+    if (((info & OWNER_SECURITY_INFORMATION) && !sd->owner_len) ||
+        ((info & GROUP_SECURITY_INFORMATION) && !sd->group_len))
+    {
+        set_error( STATUS_INVALID_SECURITY_DESCR );
+        release_object( obj );
+        return;
+    }
 
-    obj->ops->set_sd( obj, sd, req->security_info );
+    if (obj->ops->set_sd) obj->ops->set_sd( obj, sd, info );
+    else default_set_sd( obj, sd, info );
+
     release_object( obj );
 }
 
@@ -762,39 +880,47 @@ DECL_HANDLER(get_security_object)
 {
     const struct security_descriptor *sd;
     struct object *obj;
-    unsigned int access = READ_CONTROL;
+    unsigned int access = 0;
+    unsigned int info = req->security_info;
     struct security_descriptor req_sd;
     int present;
     const struct sid *owner, *group;
     const struct acl *sacl, *dacl;
     struct acl *label_acl = NULL;
 
-    if (req->security_info & SACL_SECURITY_INFORMATION)
+    /* Exact Windows 11 access-mask mapping for NtQuerySecurityObject */
+    if (info & 0x000101F7) /* OWNER|GROUP|DACL|LABEL|ATTRIBUTE|SCOPE|PROCESS_TRUST_LABEL|ACCESS_FILTER|BACKUP */
+        access |= READ_CONTROL;
+    if (info & 0x00010008) /* SACL | BACKUP */
         access |= ACCESS_SYSTEM_SECURITY;
 
     if (!(obj = get_handle_obj( current->process, req->handle, access, NULL ))) return;
 
-    sd = obj->ops->get_sd( obj );
+    if (info & 0x00010000) /* BACKUP_SECURITY_INFORMATION */
+        info |= OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION |
+                DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
+
+    sd = obj->ops->get_sd ? obj->ops->get_sd( obj ) : obj->sd;
     if (sd)
     {
         req_sd.control = sd->control & ~SE_SELF_RELATIVE;
 
         owner = sd_get_owner( sd );
-        if (req->security_info & OWNER_SECURITY_INFORMATION)
+        if (info & OWNER_SECURITY_INFORMATION)
             req_sd.owner_len = sd->owner_len;
         else
             req_sd.owner_len = 0;
 
         group = sd_get_group( sd );
-        if (req->security_info & GROUP_SECURITY_INFORMATION)
+        if (info & GROUP_SECURITY_INFORMATION)
             req_sd.group_len = sd->group_len;
         else
             req_sd.group_len = 0;
 
         sacl = sd_get_sacl( sd, &present );
-        if (req->security_info & SACL_SECURITY_INFORMATION && present)
+        if (info & SACL_SECURITY_INFORMATION && present)
             req_sd.sacl_len = sd->sacl_len;
-        else if (req->security_info & LABEL_SECURITY_INFORMATION && present && sacl)
+        else if (info & LABEL_SECURITY_INFORMATION && present && sacl)
         {
             if (!(label_acl = extract_security_labels( sacl ))) goto done;
             req_sd.sacl_len = label_acl->size;
@@ -804,7 +930,7 @@ DECL_HANDLER(get_security_object)
             req_sd.sacl_len = 0;
 
         dacl = sd_get_dacl( sd, &present );
-        if (req->security_info & DACL_SECURITY_INFORMATION && present)
+        if (info & DACL_SECURITY_INFORMATION && present)
             req_sd.dacl_len = sd->dacl_len;
         else
             req_sd.dacl_len = 0;
@@ -934,6 +1060,13 @@ DECL_HANDLER(set_object_permanence)
 {
     const unsigned int access = req->permanent ? 0 : DELETE;
     struct object *obj;
+
+    if (req->permanent && !current->process->is_system &&
+        !thread_single_check_privilege( current, SeCreatePermanentPrivilege ))
+    {
+        set_error( STATUS_PRIVILEGE_NOT_HELD );
+        return;
+    }
 
     if (!(obj = get_handle_obj( current->process, req->handle, access, NULL ))) return;
 

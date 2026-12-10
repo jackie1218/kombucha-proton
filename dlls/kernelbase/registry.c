@@ -2523,9 +2523,9 @@ LSTATUS WINAPI RegSaveKeyExW( HKEY hkey, LPCWSTR file, SECURITY_ATTRIBUTES *sa, 
         return RtlNtStatusToDosError( status );
 
     InitializeObjectAttributes( &attr, &nameW, OBJ_CASE_INSENSITIVE, 0, sa );
-    status = NtCreateFile( &handle, GENERIC_WRITE | SYNCHRONIZE, &attr, &io, NULL, FILE_NON_DIRECTORY_FILE,
+    status = NtCreateFile( &handle, GENERIC_WRITE | SYNCHRONIZE, &attr, &io, NULL, FILE_ATTRIBUTE_NORMAL,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OVERWRITE_IF,
-                           FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0 );
+                           FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0 );
     RtlFreeUnicodeString( &nameW );
     if (!status)
     {
@@ -2752,6 +2752,7 @@ LSTATUS WINAPI RegNotifyChangeKeyValue( HKEY hkey, BOOL fWatchSubTree,
                                         DWORD fdwNotifyFilter, HANDLE hEvent,
                                         BOOL fAsync )
 {
+    static IO_STATUS_BLOCK async_iosb;
     NTSTATUS status;
     IO_STATUS_BLOCK iosb;
 
@@ -2761,7 +2762,7 @@ LSTATUS WINAPI RegNotifyChangeKeyValue( HKEY hkey, BOOL fWatchSubTree,
     TRACE("(%p,%i,%ld,%p,%i)\n", hkey, fWatchSubTree, fdwNotifyFilter,
           hEvent, fAsync);
 
-    status = NtNotifyChangeKey( hkey, hEvent, NULL, NULL, &iosb,
+    status = NtNotifyChangeKey( hkey, hEvent, NULL, NULL, fAsync ? &async_iosb : &iosb,
                                 fdwNotifyFilter, fWatchSubTree, NULL, 0,
                                 fAsync);
 

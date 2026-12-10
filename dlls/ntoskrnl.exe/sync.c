@@ -477,23 +477,123 @@ void FASTCALL KeReleaseGuardedMutex(PKGUARDED_MUTEX mutex)
     /* FIXME: Leave Guarded Region */
 }
 
-static void CALLBACK ke_timer_complete_proc(PTP_CALLBACK_INSTANCE instance, void *timer_, PTP_TIMER tp_timer)
+struct ktimer_entry
 {
-    KTIMER *timer = timer_;
-    KDPC *dpc = timer->Dpc;
+    KTIMER *timer;
+    KDPC *dpc;
+    PTP_TIMER tp_timer;
+    LONG period;
+    LONG refcount;
+    DWORD dpc_thread_id;
+    BOOL active;
+};
 
-    TRACE("instance %p, timer %p, tp_timer %p.\n", instance, timer, tp_timer);
+static void ktimer_entry_release( struct ktimer_entry *entry )
+{
+    if (InterlockedDecrement( &entry->refcount ) == 0)
+    {
+        if (entry->tp_timer) CloseThreadpoolTimer( entry->tp_timer );
+        HeapFree( GetProcessHeap(), 0, entry );
+    }
+}
+
+static BOOL ke_cancel_timer_locked( KTIMER *timer, struct ktimer_entry **detached_out, BOOL *need_wait_out )
+{
+    struct ktimer_entry *entry;
+    BOOL ret;
+
+    *detached_out = NULL;
+    *need_wait_out = FALSE;
+
+    entry = (struct ktimer_entry *)timer->TimerListEntry.Blink;
+    if (entry)
+    {
+        timer->TimerListEntry.Blink = NULL;
+        entry->active = FALSE;
+        SetThreadpoolTimer( entry->tp_timer, NULL, 0, 0 );
+        *detached_out = entry;
+        *need_wait_out = (entry->dpc_thread_id != GetCurrentThreadId());
+    }
+    timer->Header.SignalState = FALSE;
+    ret = timer->Header.Inserted;
+    timer->Header.Inserted = FALSE;
+    return ret;
+}
+
+static void CALLBACK ke_timer_complete_proc(PTP_CALLBACK_INSTANCE instance, void *context, PTP_TIMER tp_timer)
+{
+    struct ktimer_entry *entry = context;
+    KTIMER *timer;
+    KDPC *dpc;
+    BOOL cleanup_orphan = FALSE;
+    BOOL was_orphaned = FALSE;
+
+    TRACE("instance %p, entry %p, tp_timer %p.\n", instance, entry, tp_timer);
+
+    EnterCriticalSection( &sync_cs );
+    if (!entry->active)
+    {
+        LeaveCriticalSection( &sync_cs );
+        return;
+    }
+    InterlockedIncrement( &entry->refcount );
+    entry->dpc_thread_id = GetCurrentThreadId();
+    timer = entry->timer;
+    dpc = entry->dpc;
+    if (timer->TimerListEntry.Blink != (LIST_ENTRY *)entry)
+    {
+        /* Re-initialized via KeInitializeTimerEx while armed: disarm immediately
+         * so periodic timers cannot fire again after the KTIMER is reused/freed. */
+        was_orphaned = TRUE;
+        entry->active = FALSE;
+        SetThreadpoolTimer( tp_timer, NULL, 0, 0 );
+        cleanup_orphan = TRUE;
+    }
+    LeaveCriticalSection( &sync_cs );
 
     if (dpc && dpc->DeferredRoutine)
     {
         TRACE("Calling dpc->DeferredRoutine %p, dpc->DeferredContext %p.\n", dpc->DeferredRoutine, dpc->DeferredContext);
         dpc->DeferredRoutine(dpc, dpc->DeferredContext, dpc->SystemArgument1, dpc->SystemArgument2);
     }
+
     EnterCriticalSection( &sync_cs );
-    timer->Header.SignalState = TRUE;
-    if (timer->Header.WaitListHead.Blink)
-        SetEvent(timer->Header.WaitListHead.Blink);
+    entry->dpc_thread_id = 0;
+    if (!was_orphaned && entry->active)
+    {
+        if (timer->TimerListEntry.Blink == (LIST_ENTRY *)entry)
+        {
+            if (!entry->period) timer->Header.Inserted = FALSE;
+            timer->Header.SignalState = TRUE;
+            if (timer->Header.WaitListHead.Blink)
+                SetEvent(timer->Header.WaitListHead.Blink);
+        }
+        else
+        {
+            /* Became orphaned while DPC ran */
+            entry->active = FALSE;
+            SetThreadpoolTimer( tp_timer, NULL, 0, 0 );
+            cleanup_orphan = TRUE;
+            if (!timer->TimerListEntry.Blink)
+            {
+                timer->Header.SignalState = TRUE;
+                if (timer->Header.WaitListHead.Blink)
+                    SetEvent(timer->Header.WaitListHead.Blink);
+            }
+        }
+    }
+    else if (was_orphaned && !timer->TimerListEntry.Blink)
+    {
+        /* Re-initialized without re-arming: signal once as Windows does */
+        timer->Header.SignalState = TRUE;
+        if (timer->Header.WaitListHead.Blink)
+            SetEvent(timer->Header.WaitListHead.Blink);
+    }
     LeaveCriticalSection( &sync_cs );
+
+    if (cleanup_orphan)
+        ktimer_entry_release( entry ); /* drop orphaned owning ref */
+    ktimer_entry_release( entry ); /* drop callback ref */
 }
 
 /***********************************************************************
@@ -503,12 +603,14 @@ void WINAPI KeInitializeTimerEx( KTIMER *timer, TIMER_TYPE type )
 {
     TRACE("timer %p, type %u.\n", timer, type);
 
+    EnterCriticalSection( &sync_cs );
     RtlZeroMemory(timer, sizeof(KTIMER));
     timer->Header.Type = (type == NotificationTimer) ? TYPE_MANUAL_TIMER : TYPE_AUTO_TIMER;
     timer->Header.SignalState = FALSE;
     timer->Header.Inserted = FALSE;
     timer->Header.WaitListHead.Blink = NULL;
     timer->Header.WaitListHead.Flink = NULL;
+    LeaveCriticalSection( &sync_cs );
 }
 
 /***********************************************************************
@@ -524,6 +626,8 @@ void WINAPI KeInitializeTimer( KTIMER *timer )
  */
 BOOLEAN WINAPI KeSetTimerEx( KTIMER *timer, LARGE_INTEGER duetime, LONG period, KDPC *dpc )
 {
+    struct ktimer_entry *old_entry = NULL, *entry;
+    BOOL need_wait = FALSE;
     BOOL ret;
 
     TRACE("timer %p, duetime %s, period %ld, dpc %p.\n",
@@ -531,58 +635,73 @@ BOOLEAN WINAPI KeSetTimerEx( KTIMER *timer, LARGE_INTEGER duetime, LONG period, 
 
     EnterCriticalSection( &sync_cs );
 
-    if ((ret = timer->Header.Inserted))
-        KeCancelTimer(timer);
+    ret = ke_cancel_timer_locked( timer, &old_entry, &need_wait );
+
+    timer->Header.SignalState = FALSE;
+    if (timer->Header.WaitListHead.Blink)
+        ResetEvent(timer->Header.WaitListHead.Blink);
 
     timer->Header.Inserted = TRUE;
-
-    if (!timer->TimerListEntry.Blink)
-        timer->TimerListEntry.Blink = (void *)CreateThreadpoolTimer(ke_timer_complete_proc, timer, NULL);
-
-    if (!timer->TimerListEntry.Blink)
-        ERR("Could not create thread pool timer.\n");
-
     timer->DueTime.QuadPart = duetime.QuadPart;
     timer->Period = period;
     timer->Dpc = dpc;
 
-    SetThreadpoolTimer((TP_TIMER *)timer->TimerListEntry.Blink, (FILETIME *)&duetime, period, 0);
+    if ((entry = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*entry))))
+    {
+        entry->timer = timer;
+        entry->dpc = dpc;
+        entry->period = period;
+        entry->refcount = 1;
+        entry->active = TRUE;
+        entry->tp_timer = CreateThreadpoolTimer(ke_timer_complete_proc, entry, NULL);
+        if (!entry->tp_timer)
+        {
+            HeapFree(GetProcessHeap(), 0, entry);
+            entry = NULL;
+        }
+        else
+        {
+            timer->TimerListEntry.Blink = (LIST_ENTRY *)entry;
+            SetThreadpoolTimer(entry->tp_timer, (FILETIME *)&duetime, period, 0);
+        }
+    }
+
+    if (!entry)
+        ERR("Could not create thread pool timer.\n");
+
     LeaveCriticalSection( &sync_cs );
+
+    if (old_entry)
+    {
+        if (need_wait) WaitForThreadpoolTimerCallbacks( old_entry->tp_timer, TRUE );
+        ktimer_entry_release( old_entry );
+    }
 
     return ret;
 }
 
 BOOLEAN WINAPI KeCancelTimer( KTIMER *timer )
 {
+    struct ktimer_entry *detached = NULL;
+    BOOL need_wait = FALSE;
     BOOL ret;
 
     TRACE("timer %p.\n", timer);
 
     EnterCriticalSection( &sync_cs );
-    if (timer->TimerListEntry.Blink)
-    {
-        SetThreadpoolTimer((TP_TIMER *)timer->TimerListEntry.Blink, NULL, 0, 0);
-
-        LeaveCriticalSection( &sync_cs );
-        WaitForThreadpoolTimerCallbacks((TP_TIMER *)timer->TimerListEntry.Blink, TRUE);
-        EnterCriticalSection( &sync_cs );
-
-        if (timer->TimerListEntry.Blink)
-        {
-            CloseThreadpoolTimer((TP_TIMER *)timer->TimerListEntry.Blink);
-            timer->TimerListEntry.Blink = NULL;
-        }
-    }
-    timer->Header.SignalState = FALSE;
+    ret = ke_cancel_timer_locked( timer, &detached, &need_wait );
     if (timer->Header.WaitListHead.Blink && !*((ULONG_PTR *)&timer->Header.WaitListHead.Flink))
     {
         CloseHandle(timer->Header.WaitListHead.Blink);
         timer->Header.WaitListHead.Blink = NULL;
     }
-
-    ret = timer->Header.Inserted;
-    timer->Header.Inserted = FALSE;
     LeaveCriticalSection( &sync_cs );
+
+    if (detached)
+    {
+        if (need_wait) WaitForThreadpoolTimerCallbacks( detached->tp_timer, TRUE );
+        ktimer_entry_release( detached );
+    }
 
     return ret;
 }

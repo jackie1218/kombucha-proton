@@ -110,11 +110,115 @@ static const SIZE_T page_mask = 0xfff;
  */
 DWORD WINAPI DECLSPEC_HOTPATCH DiscardVirtualMemory( void *addr, SIZE_T size )
 {
+    MEMORY_BASIC_INFORMATION info;
     NTSTATUS status;
     LPVOID ret = addr;
+    SIZE_T alloc_size = size;
 
-    status = NtAllocateVirtualMemory( GetCurrentProcess(), &ret, 0, &size, MEM_RESET, PAGE_NOACCESS );
+    if (!addr || ((UINT_PTR)addr & page_mask) || !size || (size & page_mask))
+        return ERROR_INVALID_PARAMETER;
+
+    status = NtQueryVirtualMemory( GetCurrentProcess(), addr, MemoryBasicInformation,
+                                   &info, sizeof(info), NULL );
+    if (status) return RtlNtStatusToDosError( status );
+    if (info.RegionSize < size || info.State != MEM_COMMIT || info.Protect != PAGE_READWRITE)
+        return ERROR_INVALID_PARAMETER;
+
+    status = NtAllocateVirtualMemory( GetCurrentProcess(), &ret, 0, &alloc_size, MEM_RESET, PAGE_READWRITE );
+    if (!status)
+    {
+        void *unlock_addr = addr;
+        SIZE_T unlock_size = size;
+        NtUnlockVirtualMemory( GetCurrentProcess(), &unlock_addr, &unlock_size, MAP_PROCESS );
+    }
     return RtlNtStatusToDosError( status );
+}
+
+
+/***********************************************************************
+ *             OfferVirtualMemory   (kernelbase.@)
+ */
+DWORD WINAPI DECLSPEC_HOTPATCH OfferVirtualMemory( void *addr, SIZE_T size, OFFER_PRIORITY priority )
+{
+    MEMORY_BASIC_INFORMATION info;
+    MEMORY_PRIORITY_INFORMATION prio_info;
+    MEMORY_RANGE_ENTRY range;
+    NTSTATUS status;
+    DWORD old_prot;
+    void *ret = addr;
+    SIZE_T alloc_size = size;
+
+    if (!addr || ((UINT_PTR)addr & page_mask) || !size || (size & page_mask))
+        return ERROR_INVALID_PARAMETER;
+
+    switch (priority)
+    {
+    case VmOfferPriorityVeryLow:     prio_info.MemoryPriority = MEMORY_PRIORITY_VERY_LOW; break;
+    case VmOfferPriorityLow:         prio_info.MemoryPriority = MEMORY_PRIORITY_LOW; break;
+    case VmOfferPriorityBelowNormal: prio_info.MemoryPriority = MEMORY_PRIORITY_BELOW_NORMAL; break;
+    case VmOfferPriorityNormal:      prio_info.MemoryPriority = MEMORY_PRIORITY_NORMAL; break;
+    default:
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    status = NtQueryVirtualMemory( GetCurrentProcess(), addr, MemoryBasicInformation,
+                                   &info, sizeof(info), NULL );
+    if (status) return RtlNtStatusToDosError( status );
+    if (info.RegionSize < size || info.State != MEM_COMMIT || info.Protect != PAGE_READWRITE)
+        return ERROR_INVALID_PARAMETER;
+
+    if (!VirtualProtectEx( GetCurrentProcess(), addr, size, PAGE_NOACCESS, &old_prot ))
+        return GetLastError();
+
+    status = NtAllocateVirtualMemory( GetCurrentProcess(), &ret, 0, &alloc_size, MEM_RESET, PAGE_NOACCESS );
+    if (status)
+    {
+        VirtualProtectEx( GetCurrentProcess(), addr, size, old_prot, &old_prot );
+        return RtlNtStatusToDosError( status );
+    }
+
+    range.VirtualAddress = addr;
+    range.NumberOfBytes = size;
+    NtSetInformationVirtualMemory( GetCurrentProcess(), VmPagePriorityInformation,
+                                   1, &range, &prio_info, sizeof(prio_info) );
+    return ERROR_SUCCESS;
+}
+
+
+/***********************************************************************
+ *             ReclaimVirtualMemory   (kernelbase.@)
+ */
+DWORD WINAPI DECLSPEC_HOTPATCH ReclaimVirtualMemory( const void *addr, SIZE_T size )
+{
+    MEMORY_BASIC_INFORMATION info;
+    NTSTATUS status;
+    DWORD old_prot;
+    void *ret = (void *)addr;
+    SIZE_T alloc_size = size;
+
+    if (!addr || ((UINT_PTR)addr & page_mask) || !size || (size & page_mask))
+        return ERROR_INVALID_PARAMETER;
+
+    status = NtQueryVirtualMemory( GetCurrentProcess(), addr, MemoryBasicInformation,
+                                   &info, sizeof(info), NULL );
+    if (status) return RtlNtStatusToDosError( status );
+    if (info.RegionSize < size || info.State != MEM_COMMIT || info.Protect != PAGE_NOACCESS)
+        return RtlNtStatusToDosError( STATUS_INVALID_PAGE_PROTECTION );
+
+    if (!VirtualProtectEx( GetCurrentProcess(), (void *)addr, size, PAGE_READWRITE, &old_prot ))
+        return GetLastError();
+
+    status = NtAllocateVirtualMemory( GetCurrentProcess(), &ret, 0, &alloc_size, MEM_RESET_UNDO, PAGE_READWRITE );
+    if (status) return RtlNtStatusToDosError( status );
+
+    /* prefault reclaimed pages */
+    {
+        volatile const char *p = addr;
+        SIZE_T offset;
+        for (offset = 0; offset < size; offset += page_mask + 1)
+            (void)p[offset];
+    }
+    return ERROR_SUCCESS;
 }
 
 
@@ -123,7 +227,8 @@ DWORD WINAPI DECLSPEC_HOTPATCH DiscardVirtualMemory( void *addr, SIZE_T size )
  */
 BOOL WINAPI DECLSPEC_HOTPATCH FlushViewOfFile( const void *base, SIZE_T size )
 {
-    NTSTATUS status = NtFlushVirtualMemory( GetCurrentProcess(), &base, &size, 0 );
+    IO_STATUS_BLOCK io;
+    NTSTATUS status = NtFlushVirtualMemory( GetCurrentProcess(), &base, &size, &io );
 
     if (status == STATUS_NOT_MAPPED_DATA) status = STATUS_SUCCESS;
     return set_ntstatus( status );
@@ -383,7 +488,11 @@ LPVOID WINAPI DECLSPEC_HOTPATCH MapViewOfFile3( HANDLE handle, HANDLE process, P
 BOOL WINAPI DECLSPEC_HOTPATCH ReadProcessMemory( HANDLE process, const void *addr, void *buffer,
                                                  SIZE_T size, SIZE_T *bytes_read )
 {
-    return set_ntstatus( NtReadVirtualMemory( process, addr, buffer, size, bytes_read ));
+    SIZE_T ret = 0;
+    NTSTATUS status = NtReadVirtualMemory( process, addr, buffer, size, &ret );
+
+    if (bytes_read) *bytes_read = ret;
+    return set_ntstatus( status );
 }
 
 
@@ -695,7 +804,8 @@ BOOL WINAPI DECLSPEC_HOTPATCH WriteProcessMemory( HANDLE process, void *addr, co
             NtFlushInstructionCache( process, addr, size );
         }
 
-        prot = PAGE_TARGETS_NO_UPDATE | PAGE_ENCLAVE_NO_CHANGE | old_prot;
+        prot = PAGE_ENCLAVE_NO_CHANGE | old_prot;
+        if (old_prot & 0xf0) prot |= PAGE_TARGETS_NO_UPDATE;
         send_cross_process_notification( list, CrossProcessPreVirtualProtect,
                                          base_addr, region_size, 1, prot );
         status2 = NtProtectVirtualMemory( process, &base_addr, &region_size, prot, &old_prot );
@@ -1410,9 +1520,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryMemoryResourceNotification( HANDLE handle, BO
 BOOL WINAPI DECLSPEC_HOTPATCH AllocateUserPhysicalPages( HANDLE process, ULONG_PTR *pages,
                                                          ULONG_PTR *userarray )
 {
-    FIXME( "stub: %p %p %p\n", process, pages, userarray );
-    SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
-    return FALSE;
+    return set_ntstatus( NtAllocateUserPhysicalPages( process, pages, userarray ));
 }
 
 
@@ -1422,10 +1530,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH AllocateUserPhysicalPages( HANDLE process, ULONG_P
 BOOL WINAPI DECLSPEC_HOTPATCH FreeUserPhysicalPages( HANDLE process, ULONG_PTR *pages,
                                                      ULONG_PTR *userarray )
 {
-    FIXME( "stub: %p %p %p\n", process, pages, userarray );
-    *pages = 0;
-    SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
-    return FALSE;
+    return set_ntstatus( NtFreeUserPhysicalPages( process, pages, userarray ));
 }
 
 
@@ -1517,10 +1622,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH GlobalMemoryStatusEx( MEMORYSTATUSEX *status )
  */
 BOOL WINAPI DECLSPEC_HOTPATCH MapUserPhysicalPages( void *addr, ULONG_PTR page_count, ULONG_PTR *pages )
 {
-    FIXME( "stub: %p %Iu %p\n", addr, page_count, pages );
-    *pages = 0;
-    SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
-    return FALSE;
+    return set_ntstatus( NtMapUserPhysicalPages( addr, page_count, pages ));
 }
 
 
@@ -1535,8 +1637,14 @@ BOOL WINAPI DECLSPEC_HOTPATCH MapUserPhysicalPages( void *addr, ULONG_PTR page_c
 BOOL WINAPI DECLSPEC_HOTPATCH AllocateUserPhysicalPagesNuma( HANDLE process, ULONG_PTR *pages,
                                                              ULONG_PTR *userarray, DWORD node )
 {
-    if (node) FIXME( "Ignoring preferred node %lu\n", node );
-    return AllocateUserPhysicalPages( process, pages, userarray );
+    MEM_EXTENDED_PARAMETER param = {0};
+
+    if (node == 0xffffffff)
+        return set_ntstatus( NtAllocateUserPhysicalPages( process, pages, userarray ));
+
+    param.Type = MemExtendedParameterNumaNode;
+    param.ULong = node;
+    return set_ntstatus( NtAllocateUserPhysicalPagesEx( process, pages, userarray, &param, 1 ));
 }
 
 
@@ -1707,9 +1815,10 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryVirtualMemoryInformation( HANDLE process, con
     switch (info_class)
     {
         case MemoryRegionInfo:
-            return set_ntstatus( NtQueryVirtualMemory( process, addr, MemoryRegionInformation, info, size, ret_size ));
+            return set_ntstatus( NtQueryVirtualMemory( process, addr, MemoryRegionInformationEx, info, size, ret_size ));
         default:
             FIXME("Unsupported info class %u.\n", info_class);
+            set_ntstatus( STATUS_INVALID_INFO_CLASS );
             return FALSE;
     }
 }

@@ -139,7 +139,7 @@ struct context_data
         struct { unsigned __int64 rax, rbx, rcx, rdx, rbp, rsi, rdi,
                                   r8, r9, r10, r11, r12, r13, r14, r15; } x86_64_regs;
         struct { unsigned int r[13]; } arm_regs;
-        struct { unsigned __int64 x[31]; } arm64_regs;
+        struct { unsigned __int64 x0[18], x19[12]; } arm64_regs;
     } integer;
     union
     {
@@ -152,7 +152,7 @@ struct context_data
                  unsigned char regs[80]; } i386_regs;
         struct { struct { unsigned __int64 low, high; } fpregs[32]; } x86_64_regs;
         struct { unsigned __int64 d[32]; unsigned int fpscr; } arm_regs;
-        struct { struct { unsigned __int64 low, high; } q[32]; unsigned int fpcr, fpsr; } arm64_regs;
+        struct { struct { unsigned __int64 low, high; } q[16]; unsigned int fpcr, fpsr; } arm64_regs;
     } fp;
     union
     {
@@ -171,18 +171,24 @@ struct context_data
     } exec_space;
     union
     {
-        struct { struct { unsigned __int64 low, high; } ymm_high[16]; } regs;
-    } ymm;
+        struct { struct { unsigned __int64 low, high; } ymm_high[16]; } ymm_regs;
+        struct { struct { unsigned __int64 low, high; } q16[16]; } arm64_regs;
+    } vector;
+    union
+    {
+        unsigned __int64 arm64_x18;
+    } tls;
 };
 
-#define SERVER_CTX_CONTROL            0x01
-#define SERVER_CTX_INTEGER            0x02
-#define SERVER_CTX_SEGMENTS           0x04
-#define SERVER_CTX_FLOATING_POINT     0x08
-#define SERVER_CTX_DEBUG_REGISTERS    0x10
-#define SERVER_CTX_EXTENDED_REGISTERS 0x20
-#define SERVER_CTX_YMM_REGISTERS      0x40
-#define SERVER_CTX_EXEC_SPACE         0x80
+#define SERVER_CTX_CONTROL            0x0001
+#define SERVER_CTX_INTEGER            0x0002
+#define SERVER_CTX_SEGMENTS           0x0004
+#define SERVER_CTX_FLOATING_POINT     0x0008
+#define SERVER_CTX_DEBUG_REGISTERS    0x0010
+#define SERVER_CTX_EXTENDED_REGISTERS 0x0020
+#define SERVER_CTX_VECTOR_REGISTERS   0x0040
+#define SERVER_CTX_EXEC_SPACE         0x0080
+#define SERVER_CTX_TLS                0x0100
 
 
 struct send_fd
@@ -977,6 +983,12 @@ struct obj_locator
 #define WH_WINEVENT      (WH_MAXHOOK + 1)
 #define NB_HOOKS         (WH_WINEVENT - WH_MINHOOK + 1)
 
+struct directory_file_entry
+{
+    data_size_t name_len;
+
+};
+
 struct shared_cursor
 {
     int                  x;
@@ -1148,6 +1160,13 @@ struct get_startup_info_reply
 };
 
 
+struct cpu_topology_override
+{
+    unsigned int cpu_count;
+    unsigned char host_cpu_id[64];
+};
+
+
 
 struct init_process_done_request
 {
@@ -1155,6 +1174,7 @@ struct init_process_done_request
     char __pad_12[4];
     client_ptr_t teb;
     client_ptr_t peb;
+    client_ptr_t ldt_copy;
 };
 struct init_process_done_reply
 {
@@ -1173,6 +1193,7 @@ struct init_first_thread_request
     int          debug_level;
     int          reply_fd;
     int          wait_fd;
+    /* VARARG(cpu_override,cpu_topology_override); */
 };
 struct init_first_thread_reply
 {
@@ -1243,6 +1264,8 @@ struct get_process_info_request
 {
     struct request_header __header;
     obj_handle_t handle;
+    unsigned int access;
+    char __pad_20[4];
 };
 struct get_process_info_reply
 {
@@ -1323,18 +1346,25 @@ struct set_process_info_request
     int          base_priority;
     int          disable_boost;
     obj_handle_t token;
+    unsigned int error_mode;
+    unsigned int debug_flags;
+    unsigned int power_throttling_control;
+    unsigned int power_throttling_state;
     int          mask;
-    char __pad_44[4];
+    char __pad_60[4];
 };
 struct set_process_info_reply
 {
     struct reply_header __header;
 };
-#define SET_PROCESS_INFO_PRIORITY      0x01
-#define SET_PROCESS_INFO_BASE_PRIORITY 0x02
-#define SET_PROCESS_INFO_DISABLE_BOOST 0x04
-#define SET_PROCESS_INFO_AFFINITY      0x08
-#define SET_PROCESS_INFO_TOKEN         0x10
+#define SET_PROCESS_INFO_PRIORITY         0x01
+#define SET_PROCESS_INFO_BASE_PRIORITY    0x02
+#define SET_PROCESS_INFO_DISABLE_BOOST    0x04
+#define SET_PROCESS_INFO_AFFINITY         0x08
+#define SET_PROCESS_INFO_TOKEN            0x10
+#define SET_PROCESS_INFO_ERROR_MODE       0x20
+#define SET_PROCESS_INFO_DEBUG_FLAGS      0x40
+#define SET_PROCESS_INFO_POWER_THROTTLING 0x80
 
 
 
@@ -1391,25 +1421,27 @@ struct set_thread_info_request
     int          priority;
     int          base_priority;
     affinity_t   affinity;
+    affinity_t   system_affinity;
     client_ptr_t entry_point;
     obj_handle_t token;
     int          disable_boost;
     unsigned int mask;
     /* VARARG(desc,unicode_str); */
-    char __pad_52[4];
+    char __pad_60[4];
 };
 struct set_thread_info_reply
 {
     struct reply_header __header;
 };
-#define SET_THREAD_INFO_PRIORITY        0x01
-#define SET_THREAD_INFO_BASE_PRIORITY   0x02
-#define SET_THREAD_INFO_AFFINITY        0x04
-#define SET_THREAD_INFO_TOKEN           0x08
-#define SET_THREAD_INFO_ENTRYPOINT      0x10
-#define SET_THREAD_INFO_DESCRIPTION     0x20
-#define SET_THREAD_INFO_DBG_HIDDEN      0x40
-#define SET_THREAD_INFO_DISABLE_BOOST   0x80
+#define SET_THREAD_INFO_PRIORITY        0x001
+#define SET_THREAD_INFO_BASE_PRIORITY   0x002
+#define SET_THREAD_INFO_AFFINITY        0x004
+#define SET_THREAD_INFO_GROUP_AFFINITY  0x008
+#define SET_THREAD_INFO_TOKEN           0x010
+#define SET_THREAD_INFO_ENTRYPOINT      0x020
+#define SET_THREAD_INFO_DESCRIPTION     0x040
+#define SET_THREAD_INFO_DBG_HIDDEN      0x080
+#define SET_THREAD_INFO_DISABLE_BOOST   0x100
 
 
 
@@ -1417,12 +1449,14 @@ struct suspend_thread_request
 {
     struct request_header __header;
     obj_handle_t handle;
+    obj_handle_t waited_handle;
+    char __pad_20[4];
 };
 struct suspend_thread_reply
 {
     struct reply_header __header;
     int          count;
-    char __pad_12[4];
+    obj_handle_t wait_handle;
 };
 
 
@@ -1431,6 +1465,8 @@ struct resume_thread_request
 {
     struct request_header __header;
     obj_handle_t handle;
+    int          alert;
+    char __pad_20[4];
 };
 struct resume_thread_reply
 {
@@ -1566,8 +1602,10 @@ struct open_process_request
 {
     struct request_header __header;
     process_id_t pid;
+    thread_id_t  tid;
     unsigned int access;
     unsigned int attributes;
+    char __pad_28[4];
 };
 struct open_process_reply
 {
@@ -1582,8 +1620,10 @@ struct open_thread_request
 {
     struct request_header __header;
     thread_id_t  tid;
+    process_id_t pid;
     unsigned int access;
     unsigned int attributes;
+    char __pad_28[4];
 };
 struct open_thread_reply
 {
@@ -2000,8 +2040,10 @@ struct lock_file_request
     obj_handle_t handle;
     file_pos_t   offset;
     file_pos_t   count;
+    unsigned int key;
     int          shared;
     int          wait;
+    char __pad_44[4];
 };
 struct lock_file_reply
 {
@@ -2018,8 +2060,26 @@ struct unlock_file_request
     obj_handle_t handle;
     file_pos_t   offset;
     file_pos_t   count;
+    unsigned int key;
+    char __pad_36[4];
 };
 struct unlock_file_reply
+{
+    struct reply_header __header;
+};
+
+
+
+struct check_file_lock_request
+{
+    struct request_header __header;
+    obj_handle_t handle;
+    file_pos_t   offset;
+    file_pos_t   count;
+    unsigned int key;
+    int          write;
+};
+struct check_file_lock_reply
 {
     struct reply_header __header;
 };
@@ -2040,9 +2100,12 @@ struct recv_socket_reply
     obj_handle_t wait;
     unsigned int options;
     int          nonblocking;
-    char __pad_20[4];
+    unsigned int ctrlrecv_options;
 };
 
+#define SERVER_SOCKET_RECV_TOS       0x00000001
+#define SERVER_SOCKET_RECV_TCLASS    0x00000002
+#define SERVER_SOCKET_RECV_ECN       0x00000004
 
 
 struct send_socket_request
@@ -2293,6 +2356,8 @@ struct get_image_view_info_reply
     struct reply_header __header;
     client_ptr_t base;
     mem_size_t   size;
+    unsigned int flags;
+    char __pad_28[4];
 };
 
 
@@ -2608,6 +2673,25 @@ struct flush_key_request
 struct flush_key_reply
 {
     struct reply_header __header;
+    abstime_t   timestamp_counter;
+    data_size_t total;
+    int         branch_count;
+    /* VARARG(data,bytes); */
+};
+
+
+
+struct flush_key_done_request
+{
+    struct request_header __header;
+    char __pad_12[4];
+    abstime_t    timestamp_counter;
+    int          branch;
+    char __pad_28[4];
+};
+struct flush_key_done_reply
+{
+    struct reply_header __header;
 };
 
 
@@ -2618,6 +2702,8 @@ struct enum_key_request
     obj_handle_t hkey;
     int          index;
     int          info_class;
+    int          query;
+    char __pad_28[4];
 };
 struct enum_key_reply
 {
@@ -2629,10 +2715,27 @@ struct enum_key_reply
     int          max_value;
     int          max_data;
     timeout_t    modif;
+    unsigned int flags;
     data_size_t  total;
     data_size_t  namelen;
     /* VARARG(name,unicode_str,namelen); */
     /* VARARG(class,unicode_str); */
+    char __pad_52[4];
+};
+
+
+
+struct set_key_info_request
+{
+    struct request_header __header;
+    obj_handle_t hkey;
+    int          info_class;
+    /* VARARG(data,bytes); */
+    char __pad_20[4];
+};
+struct set_key_info_reply
+{
+    struct reply_header __header;
 };
 
 
@@ -2706,9 +2809,27 @@ struct load_registry_request
 {
     struct request_header __header;
     obj_handle_t file;
+    unsigned int flags;
+    unsigned int access;
     /* VARARG(objattr,object_attributes); */
 };
 struct load_registry_reply
+{
+    struct reply_header __header;
+    obj_handle_t hkey;
+    char __pad_12[4];
+};
+
+
+
+struct restore_registry_request
+{
+    struct request_header __header;
+    obj_handle_t hkey;
+    obj_handle_t file;
+    unsigned int flags;
+};
+struct restore_registry_reply
 {
     struct reply_header __header;
 };
@@ -2734,12 +2855,19 @@ struct save_registry_request
 {
     struct request_header __header;
     obj_handle_t hkey;
-    obj_handle_t file;
-    char __pad_20[4];
 };
 struct save_registry_reply
 {
     struct reply_header __header;
+    data_size_t  total;
+    /* VARARG(data,bytes); */
+    char __pad_12[4];
+};
+enum prefix_type
+{
+    PREFIX_UNKNOWN,
+    PREFIX_32BIT,
+    PREFIX_64BIT,
 };
 
 
@@ -2752,6 +2880,10 @@ struct set_registry_notification_request
     int          subtree;
     unsigned int filter;
     char __pad_28[4];
+    apc_param_t  user;
+    apc_param_t  iosb;
+    apc_param_t  apc;
+    apc_param_t  apc_context;
 };
 struct set_registry_notification_reply
 {
@@ -2814,13 +2946,54 @@ struct set_timer_request
     client_ptr_t callback;
     client_ptr_t arg;
     int          period;
-    char __pad_44[4];
+    int          allow_irtimer;
 };
 struct set_timer_reply
 {
     struct reply_header __header;
     int          signaled;
     char __pad_12[4];
+};
+
+
+struct create_timer2_request
+{
+    struct request_header __header;
+    unsigned int access;
+    unsigned int attributes;
+    /* VARARG(objattr,object_attributes); */
+    char __pad_20[4];
+};
+struct create_timer2_reply
+{
+    struct reply_header __header;
+    obj_handle_t handle;
+    char __pad_12[4];
+};
+
+
+struct set_timer2_request
+{
+    struct request_header __header;
+    obj_handle_t handle;
+    timeout_t    expire;
+    timeout_t    period;
+    timeout_t    tolerance;
+};
+struct set_timer2_reply
+{
+    struct reply_header __header;
+};
+
+
+struct cancel_timer2_request
+{
+    struct request_header __header;
+    obj_handle_t handle;
+};
+struct cancel_timer2_reply
+{
+    struct reply_header __header;
 };
 
 
@@ -3125,7 +3298,22 @@ struct send_hardware_message_reply
     int             new_y;
     char __pad_28[4];
 };
-#define SEND_HWMSG_INJECTED    0x01
+
+
+
+struct track_mouse_from_pointer_request
+{
+    struct request_header __header;
+    user_handle_t   win;
+    unsigned int    msg;
+    unsigned int    pointer_id;
+};
+struct track_mouse_from_pointer_reply
+{
+    struct reply_header __header;
+    int             cursor_pos_updated;
+    char __pad_12[4];
+};
 
 
 
@@ -3459,6 +3647,20 @@ struct set_named_pipe_info_request
     char __pad_20[4];
 };
 struct set_named_pipe_info_reply
+{
+    struct reply_header __header;
+};
+
+
+struct set_named_pipe_remote_info_request
+{
+    struct request_header __header;
+    obj_handle_t   handle;
+    timeout_t      collect_data_time;
+    unsigned int   max_collection_count;
+    char __pad_28[4];
+};
+struct set_named_pipe_remote_info_reply
 {
     struct reply_header __header;
 };
@@ -4168,6 +4370,7 @@ struct set_user_object_info_request
     obj_handle_t handle;
     unsigned int flags;
     unsigned int obj_flags;
+    timeout_t    close_timeout;
 };
 struct set_user_object_info_reply
 {
@@ -4178,6 +4381,7 @@ struct set_user_object_info_reply
 };
 #define SET_USER_OBJECT_SET_FLAGS       1
 #define SET_USER_OBJECT_GET_FULL_NAME   2
+#define SET_USER_OBJECT_SET_CLOSE_TIMEOUT 4
 
 
 
@@ -4244,12 +4448,12 @@ struct get_thread_input_reply
 
 
 
-struct get_last_input_time_request
+struct set_user_input_time_request
 {
     struct request_header __header;
-    char __pad_12[4];
+    int          set;
 };
-struct get_last_input_time_reply
+struct set_user_input_time_reply
 {
     struct reply_header __header;
     unsigned int time;
@@ -4743,20 +4947,23 @@ struct remove_clipboard_listener_reply
 struct create_token_request
 {
     struct request_header __header;
-    struct luid    token_id;
+    struct luid    auth_id;
+    struct luid    source_id;
+    unsigned int   source_name_lo;
+    unsigned int   source_name_hi;
     unsigned int   access;
     int            primary;
     int            impersonation_level;
     abstime_t      expire;
     int            group_count;
-    int            primary_group;
     int            priv_count;
 
 
 
 
 
-    char __pad_52[4];
+
+
 };
 struct create_token_reply
 {
@@ -4815,7 +5022,9 @@ struct adjust_token_privileges_request
     obj_handle_t  handle;
     int           disable_all;
     int           get_modified_state;
+    unsigned int  prev_len;
     /* VARARG(privileges,luid_attr); */
+    char __pad_28[4];
 };
 struct adjust_token_privileges_reply
 {
@@ -4863,8 +5072,8 @@ struct duplicate_token_request
     unsigned int  access;
     int           primary;
     int           impersonation_level;
+    int           effective_only;
     /* VARARG(objattr,object_attributes); */
-    char __pad_28[4];
 };
 struct duplicate_token_reply
 {
@@ -4879,8 +5088,11 @@ struct filter_token_request
     obj_handle_t  handle;
     unsigned int  flags;
     data_size_t   privileges_size;
+    data_size_t   disable_sids_size;
     /* VARARG(privileges,luid_attr,privileges_size); */
-    /* VARARG(disable_sids,sid); */
+    /* VARARG(disable_sids,bytes,disable_sids_size); */
+    /* VARARG(restrict_sids,bytes); */
+    char __pad_28[4];
 };
 struct filter_token_reply
 {
@@ -4928,7 +5140,7 @@ struct get_token_groups_request
     struct request_header __header;
     obj_handle_t    handle;
     unsigned int    attr_mask;
-    char __pad_20[4];
+    unsigned int    which;
 };
 struct get_token_groups_reply
 {
@@ -4968,8 +5180,8 @@ struct set_security_object_request
     struct request_header __header;
     obj_handle_t    handle;
     unsigned int    security_info;
+    unsigned int    sd_status;
     /* VARARG(sd,security_descriptor); */
-    char __pad_20[4];
 };
 struct set_security_object_reply
 {
@@ -4994,11 +5206,13 @@ struct get_security_object_reply
 
 struct handle_info
 {
+    client_ptr_t object;
     process_id_t owner;
     obj_handle_t handle;
     unsigned int access;
     unsigned int attributes;
     unsigned int type;
+    unsigned int __pad;
 };
 
 
@@ -5090,6 +5304,8 @@ struct create_directory_request
 {
     struct request_header __header;
     unsigned int   access;
+    obj_handle_t   shadow;
+    unsigned int   flags;
     /* VARARG(objattr,object_attributes); */
 };
 struct create_directory_reply
@@ -5133,6 +5349,20 @@ struct get_directory_entries_reply
     /* VARARG(entries,directory_entries); */
 };
 
+struct query_directory_file_request
+{
+    struct request_header __header;
+    obj_handle_t   handle;
+    unsigned int   restart_scan;
+    char __pad_20[4];
+};
+struct query_directory_file_reply
+{
+    struct reply_header __header;
+    data_size_t    total_len;
+    /* VARARG(entries,directory_file_entries); */
+    char __pad_12[4];
+};
 
 
 struct create_symlink_request
@@ -5194,7 +5424,12 @@ struct get_object_info_reply
     unsigned int   access;
     unsigned int   ref_count;
     unsigned int   handle_count;
-    char __pad_20[4];
+    unsigned int   attributes;
+    timeout_t      creation_time;
+    unsigned int   name_len;
+    unsigned int   type_len;
+    unsigned int   sd_len;
+    char __pad_44[4];
 };
 
 
@@ -5236,8 +5471,8 @@ struct get_object_types_reply
 {
     struct reply_header __header;
     int            count;
+    data_size_t    total_size;
     /* VARARG(info,object_types_info); */
-    char __pad_12[4];
 };
 
 
@@ -5404,6 +5639,7 @@ struct make_process_system_request
 {
     struct request_header __header;
     obj_handle_t handle;
+    timeout_t    desktop_close_timeout;
 };
 struct make_process_system_reply
 {
@@ -5436,6 +5672,7 @@ struct get_token_info_reply
     struct reply_header __header;
     struct luid    token_id;
     struct luid    modified_id;
+    struct luid    auth_id;
     unsigned int   session_id;
     int            primary;
     int            impersonation_level;
@@ -5443,8 +5680,18 @@ struct get_token_info_reply
     int            is_elevated;
     int            group_count;
     int            privilege_count;
-    char __pad_52[4];
+    unsigned int   flags;
 };
+#define TOKEN_INFO_SANDBOX_INERT      0x0001
+#define TOKEN_INFO_HAS_RESTRICTIONS   0x0002
+#define TOKEN_INFO_IS_RESTRICTED      0x0004
+#define TOKEN_INFO_VIRT_ALLOWED       0x0008
+#define TOKEN_INFO_VIRT_ENABLED       0x0010
+#define TOKEN_INFO_UI_ACCESS          0x0020
+#define TOKEN_INFO_IS_APPCONTAINER    0x0040
+#define TOKEN_INFO_PRIVATE_NAMESPACE  0x0080
+#define TOKEN_INFO_IS_SANDBOXED       0x0100
+#define TOKEN_INFO_IS_APPSILO         0x0200
 
 
 
@@ -5563,15 +5810,119 @@ struct query_completion_reply
 
 
 
+struct create_wait_completion_packet_request
+{
+    struct request_header __header;
+    unsigned int access;
+    /* VARARG(objattr,object_attributes); */
+};
+struct create_wait_completion_packet_reply
+{
+    struct reply_header __header;
+    obj_handle_t handle;
+    char __pad_12[4];
+};
+
+
+
+struct associate_wait_completion_packet_request
+{
+    struct request_header __header;
+    obj_handle_t packet;
+    apc_param_t  ckey;
+    apc_param_t  cvalue;
+    apc_param_t  information;
+    obj_handle_t completion;
+    obj_handle_t target;
+    unsigned int status;
+    char __pad_52[4];
+};
+struct associate_wait_completion_packet_reply
+{
+    struct reply_header __header;
+    int          already_signaled;
+    char __pad_12[4];
+};
+
+
+
+struct cancel_wait_completion_packet_request
+{
+    struct request_header __header;
+    obj_handle_t packet;
+    int          remove_signaled;
+    char __pad_20[4];
+};
+struct cancel_wait_completion_packet_reply
+{
+    struct reply_header __header;
+};
+
+
+
+struct poll_wait_completion_packets_request
+{
+    struct request_header __header;
+    obj_handle_t handle;
+    int          pulse;
+    char __pad_20[4];
+};
+struct poll_wait_completion_packets_reply
+{
+    struct reply_header __header;
+};
+
+
+
+struct check_alert_tid_request
+{
+    struct request_header __header;
+    thread_id_t  tid;
+};
+struct check_alert_tid_reply
+{
+    struct reply_header __header;
+};
+
+
+
 struct set_completion_info_request
 {
     struct request_header __header;
     obj_handle_t  handle;
     apc_param_t   ckey;
     obj_handle_t  chandle;
-    char __pad_28[4];
+    int           replace;
 };
 struct set_completion_info_reply
+{
+    struct reply_header __header;
+};
+
+
+struct get_fd_info_request
+{
+    struct request_header __header;
+    obj_handle_t  handle;
+};
+struct get_fd_info_reply
+{
+    struct reply_header __header;
+    unsigned int  access;
+    unsigned int  options;
+    int           delete_pending;
+    char __pad_20[4];
+};
+
+
+struct set_fd_mode_request
+{
+    struct request_header __header;
+    obj_handle_t  handle;
+    unsigned int  options;
+    char __pad_20[4];
+};
+struct set_fd_mode_reply
 {
     struct reply_header __header;
 };
@@ -6000,6 +6351,8 @@ struct get_inproc_sync_fd_reply
     struct reply_header __header;
     int           type;
     unsigned int access;
+    unsigned int fsync_shm_idx;
+    char __pad_20[4];
 };
 
 
@@ -6013,7 +6366,7 @@ struct get_inproc_alert_fd_reply
 {
     struct reply_header __header;
     obj_handle_t handle;
-    char __pad_12[4];
+    unsigned int fsync_shm_idx;
 };
 
 
@@ -6160,6 +6513,236 @@ struct d3dkmt_mutex_release_reply
 };
 
 
+#define FSYNC_SHM_PAGE_SIZE 0x10000
+#define FSYNC_USED_BY_SERVER 0x7eadfeef
+
+enum fsync_type
+{
+    FSYNC_SEMAPHORE = 1,
+    FSYNC_AUTO_EVENT,
+    FSYNC_MANUAL_EVENT,
+    FSYNC_MUTEX,
+    FSYNC_AUTO_SERVER,
+    FSYNC_MANUAL_SERVER,
+    FSYNC_QUEUE,
+};
+
+struct fsync_free_shm_idx_request
+{
+    struct request_header __header;
+    unsigned int shm_idx;
+};
+struct fsync_free_shm_idx_reply
+{
+    struct reply_header __header;
+};
+
+
+
+struct check_vm_access_request
+{
+    struct request_header __header;
+    obj_handle_t process;
+    unsigned int access;
+    char __pad_20[4];
+};
+struct check_vm_access_reply
+{
+    struct reply_header __header;
+    int          is_self;
+    char __pad_12[4];
+};
+
+
+
+struct extend_mapping_request
+{
+    struct request_header __header;
+    obj_handle_t handle;
+    mem_size_t   size;
+};
+struct extend_mapping_reply
+{
+    struct reply_header __header;
+    mem_size_t   size;
+};
+
+
+
+struct get_token_ext_info_request
+{
+    struct request_header __header;
+    obj_handle_t   handle;
+    unsigned int   access;
+    char __pad_20[4];
+};
+struct get_token_ext_info_reply
+{
+    struct reply_header __header;
+    struct luid    origin_id;
+    struct luid    source_id;
+    abstime_t      expire;
+    unsigned int   source_name_lo;
+    unsigned int   source_name_hi;
+    unsigned int   mandatory_policy;
+    unsigned int   appcontainer_number;
+    unsigned int   flags;
+    char __pad_52[4];
+};
+
+
+
+struct set_token_info_request
+{
+    struct request_header __header;
+    obj_handle_t   handle;
+    unsigned int   info_class;
+    unsigned int   val;
+    struct luid    luid_val;
+    obj_handle_t   linked_handle;
+    /* VARARG(data,bytes); */
+    char __pad_36[4];
+};
+struct set_token_info_reply
+{
+    struct reply_header __header;
+};
+
+
+
+struct get_token_audit_policy_request
+{
+    struct request_header __header;
+    obj_handle_t   handle;
+};
+struct get_token_audit_policy_reply
+{
+    struct reply_header __header;
+    /* VARARG(policy,bytes); */
+};
+
+
+
+struct create_lowbox_token_request
+{
+    struct request_header __header;
+    obj_handle_t   token;
+    unsigned int   access;
+    unsigned int   capability_count;
+    /* VARARG(objattr,object_attributes); */
+};
+struct create_lowbox_token_reply
+{
+    struct reply_header __header;
+    obj_handle_t   new_handle;
+    char __pad_12[4];
+};
+
+
+
+struct compare_tokens_request
+{
+    struct request_header __header;
+    obj_handle_t   first;
+    obj_handle_t   second;
+    char __pad_20[4];
+};
+struct compare_tokens_reply
+{
+    struct reply_header __header;
+    int            equal;
+    char __pad_12[4];
+};
+
+
+
+struct get_process_extended_info_request
+{
+    struct request_header __header;
+    obj_handle_t handle;
+    unsigned int access;
+    char __pad_20[4];
+};
+struct get_process_extended_info_reply
+{
+    struct reply_header __header;
+    timeout_t    sequence_number;
+    unsigned int handle_count;
+    unsigned int cookie;
+    unsigned int error_mode;
+    unsigned int flags;
+    unsigned int power_throttling_control;
+    unsigned int power_throttling_state;
+    unsigned int io_priority;
+    unsigned int page_priority;
+};
+#define GET_PROCESS_INFO_FLAG_TERMINATING 0x01
+#define GET_PROCESS_INFO_FLAG_WOW64       0x02
+
+
+
+struct get_thread_extended_info_request
+{
+    struct request_header __header;
+    obj_handle_t handle;
+    unsigned int access;
+    char __pad_20[4];
+};
+struct get_thread_extended_info_reply
+{
+    struct reply_header __header;
+    unsigned int ideal_processor;
+    unsigned int power_throttling_control;
+    unsigned int power_throttling_state;
+    unsigned int dynamic_code_policy;
+    unsigned int io_priority;
+    unsigned int page_priority;
+    unsigned int break_on_termination;
+    char __pad_36[4];
+};
+
+
+
+struct set_thread_extended_info_request
+{
+    struct request_header __header;
+    obj_handle_t handle;
+    unsigned int mask;
+    unsigned int ideal_processor;
+    unsigned int power_throttling_control;
+    unsigned int power_throttling_state;
+    unsigned int dynamic_code_policy;
+    unsigned int io_priority;
+    unsigned int page_priority;
+    unsigned int break_on_termination;
+};
+struct set_thread_extended_info_reply
+{
+    struct reply_header __header;
+    unsigned int prev_ideal_processor;
+    char __pad_12[4];
+};
+#define SET_THREAD_EXT_IDEAL_PROCESSOR       0x01
+#define SET_THREAD_EXT_POWER_THROTTLING      0x02
+#define SET_THREAD_EXT_DYNAMIC_CODE_POLICY   0x04
+#define SET_THREAD_EXT_IO_PRIORITY           0x08
+#define SET_THREAD_EXT_PAGE_PRIORITY         0x10
+#define SET_THREAD_EXT_BREAK_ON_TERMINATION  0x20
+#define SET_THREAD_EXT_CPU_SETS              0x40
+
+
+
+struct alert_thread_request
+{
+    struct request_header __header;
+    obj_handle_t handle;
+};
+struct alert_thread_reply
+{
+    struct reply_header __header;
+};
+
+
 enum request
 {
     REQ_new_process,
@@ -6217,6 +6800,7 @@ enum request
     REQ_get_volume_info,
     REQ_lock_file,
     REQ_unlock_file,
+    REQ_check_file_lock,
     REQ_recv_socket,
     REQ_send_socket,
     REQ_socket_get_events,
@@ -6252,12 +6836,15 @@ enum request
     REQ_open_key,
     REQ_delete_key,
     REQ_flush_key,
+    REQ_flush_key_done,
     REQ_enum_key,
+    REQ_set_key_info,
     REQ_set_key_value,
     REQ_get_key_value,
     REQ_enum_key_value,
     REQ_delete_key_value,
     REQ_load_registry,
+    REQ_restore_registry,
     REQ_unload_registry,
     REQ_save_registry,
     REQ_set_registry_notification,
@@ -6265,6 +6852,9 @@ enum request
     REQ_create_timer,
     REQ_open_timer,
     REQ_set_timer,
+    REQ_create_timer2,
+    REQ_set_timer2,
+    REQ_cancel_timer2,
     REQ_cancel_timer,
     REQ_get_timer_info,
     REQ_get_thread_context,
@@ -6284,6 +6874,7 @@ enum request
     REQ_send_message,
     REQ_post_quit_message,
     REQ_send_hardware_message,
+    REQ_track_mouse_from_pointer,
     REQ_get_message,
     REQ_reply_message,
     REQ_accept_hardware_message,
@@ -6304,6 +6895,7 @@ enum request
     REQ_set_irp_result,
     REQ_create_named_pipe,
     REQ_set_named_pipe_info,
+    REQ_set_named_pipe_remote_info,
     REQ_create_window,
     REQ_destroy_window,
     REQ_get_desktop_window,
@@ -6351,7 +6943,7 @@ enum request
     REQ_unregister_hotkey,
     REQ_attach_thread_input,
     REQ_get_thread_input,
-    REQ_get_last_input_time,
+    REQ_set_user_input_time,
     REQ_get_key_state,
     REQ_set_key_state,
     REQ_set_foreground_window,
@@ -6404,6 +6996,7 @@ enum request
     REQ_create_directory,
     REQ_open_directory,
     REQ_get_directory_entries,
+    REQ_query_directory_file,
     REQ_create_symlink,
     REQ_open_symlink,
     REQ_query_symlink,
@@ -6431,7 +7024,14 @@ enum request
     REQ_remove_completion,
     REQ_get_thread_completion,
     REQ_query_completion,
+    REQ_create_wait_completion_packet,
+    REQ_associate_wait_completion_packet,
+    REQ_cancel_wait_completion_packet,
+    REQ_poll_wait_completion_packets,
+    REQ_check_alert_tid,
     REQ_set_completion_info,
+    REQ_get_fd_info,
+    REQ_set_fd_mode,
     REQ_add_fd_completion,
     REQ_set_fd_completion_mode,
     REQ_set_fd_disp_info,
@@ -6468,6 +7068,18 @@ enum request
     REQ_d3dkmt_object_open_name,
     REQ_d3dkmt_mutex_acquire,
     REQ_d3dkmt_mutex_release,
+    REQ_fsync_free_shm_idx,
+    REQ_check_vm_access,
+    REQ_extend_mapping,
+    REQ_get_token_ext_info,
+    REQ_set_token_info,
+    REQ_get_token_audit_policy,
+    REQ_create_lowbox_token,
+    REQ_compare_tokens,
+    REQ_get_process_extended_info,
+    REQ_get_thread_extended_info,
+    REQ_set_thread_extended_info,
+    REQ_alert_thread,
     REQ_NB_REQUESTS
 };
 
@@ -6530,6 +7142,7 @@ union generic_request
     struct get_volume_info_request get_volume_info_request;
     struct lock_file_request lock_file_request;
     struct unlock_file_request unlock_file_request;
+    struct check_file_lock_request check_file_lock_request;
     struct recv_socket_request recv_socket_request;
     struct send_socket_request send_socket_request;
     struct socket_get_events_request socket_get_events_request;
@@ -6565,12 +7178,15 @@ union generic_request
     struct open_key_request open_key_request;
     struct delete_key_request delete_key_request;
     struct flush_key_request flush_key_request;
+    struct flush_key_done_request flush_key_done_request;
     struct enum_key_request enum_key_request;
+    struct set_key_info_request set_key_info_request;
     struct set_key_value_request set_key_value_request;
     struct get_key_value_request get_key_value_request;
     struct enum_key_value_request enum_key_value_request;
     struct delete_key_value_request delete_key_value_request;
     struct load_registry_request load_registry_request;
+    struct restore_registry_request restore_registry_request;
     struct unload_registry_request unload_registry_request;
     struct save_registry_request save_registry_request;
     struct set_registry_notification_request set_registry_notification_request;
@@ -6578,6 +7194,9 @@ union generic_request
     struct create_timer_request create_timer_request;
     struct open_timer_request open_timer_request;
     struct set_timer_request set_timer_request;
+    struct create_timer2_request create_timer2_request;
+    struct set_timer2_request set_timer2_request;
+    struct cancel_timer2_request cancel_timer2_request;
     struct cancel_timer_request cancel_timer_request;
     struct get_timer_info_request get_timer_info_request;
     struct get_thread_context_request get_thread_context_request;
@@ -6597,6 +7216,7 @@ union generic_request
     struct send_message_request send_message_request;
     struct post_quit_message_request post_quit_message_request;
     struct send_hardware_message_request send_hardware_message_request;
+    struct track_mouse_from_pointer_request track_mouse_from_pointer_request;
     struct get_message_request get_message_request;
     struct reply_message_request reply_message_request;
     struct accept_hardware_message_request accept_hardware_message_request;
@@ -6617,6 +7237,7 @@ union generic_request
     struct set_irp_result_request set_irp_result_request;
     struct create_named_pipe_request create_named_pipe_request;
     struct set_named_pipe_info_request set_named_pipe_info_request;
+    struct set_named_pipe_remote_info_request set_named_pipe_remote_info_request;
     struct create_window_request create_window_request;
     struct destroy_window_request destroy_window_request;
     struct get_desktop_window_request get_desktop_window_request;
@@ -6664,7 +7285,7 @@ union generic_request
     struct unregister_hotkey_request unregister_hotkey_request;
     struct attach_thread_input_request attach_thread_input_request;
     struct get_thread_input_request get_thread_input_request;
-    struct get_last_input_time_request get_last_input_time_request;
+    struct set_user_input_time_request set_user_input_time_request;
     struct get_key_state_request get_key_state_request;
     struct set_key_state_request set_key_state_request;
     struct set_foreground_window_request set_foreground_window_request;
@@ -6717,6 +7338,7 @@ union generic_request
     struct create_directory_request create_directory_request;
     struct open_directory_request open_directory_request;
     struct get_directory_entries_request get_directory_entries_request;
+    struct query_directory_file_request query_directory_file_request;
     struct create_symlink_request create_symlink_request;
     struct open_symlink_request open_symlink_request;
     struct query_symlink_request query_symlink_request;
@@ -6744,7 +7366,14 @@ union generic_request
     struct remove_completion_request remove_completion_request;
     struct get_thread_completion_request get_thread_completion_request;
     struct query_completion_request query_completion_request;
+    struct create_wait_completion_packet_request create_wait_completion_packet_request;
+    struct associate_wait_completion_packet_request associate_wait_completion_packet_request;
+    struct cancel_wait_completion_packet_request cancel_wait_completion_packet_request;
+    struct poll_wait_completion_packets_request poll_wait_completion_packets_request;
+    struct check_alert_tid_request check_alert_tid_request;
     struct set_completion_info_request set_completion_info_request;
+    struct get_fd_info_request get_fd_info_request;
+    struct set_fd_mode_request set_fd_mode_request;
     struct add_fd_completion_request add_fd_completion_request;
     struct set_fd_completion_mode_request set_fd_completion_mode_request;
     struct set_fd_disp_info_request set_fd_disp_info_request;
@@ -6781,6 +7410,18 @@ union generic_request
     struct d3dkmt_object_open_name_request d3dkmt_object_open_name_request;
     struct d3dkmt_mutex_acquire_request d3dkmt_mutex_acquire_request;
     struct d3dkmt_mutex_release_request d3dkmt_mutex_release_request;
+    struct fsync_free_shm_idx_request fsync_free_shm_idx_request;
+    struct check_vm_access_request check_vm_access_request;
+    struct extend_mapping_request extend_mapping_request;
+    struct get_token_ext_info_request get_token_ext_info_request;
+    struct set_token_info_request set_token_info_request;
+    struct get_token_audit_policy_request get_token_audit_policy_request;
+    struct create_lowbox_token_request create_lowbox_token_request;
+    struct compare_tokens_request compare_tokens_request;
+    struct get_process_extended_info_request get_process_extended_info_request;
+    struct get_thread_extended_info_request get_thread_extended_info_request;
+    struct set_thread_extended_info_request set_thread_extended_info_request;
+    struct alert_thread_request alert_thread_request;
 };
 union generic_reply
 {
@@ -6841,6 +7482,7 @@ union generic_reply
     struct get_volume_info_reply get_volume_info_reply;
     struct lock_file_reply lock_file_reply;
     struct unlock_file_reply unlock_file_reply;
+    struct check_file_lock_reply check_file_lock_reply;
     struct recv_socket_reply recv_socket_reply;
     struct send_socket_reply send_socket_reply;
     struct socket_get_events_reply socket_get_events_reply;
@@ -6876,12 +7518,15 @@ union generic_reply
     struct open_key_reply open_key_reply;
     struct delete_key_reply delete_key_reply;
     struct flush_key_reply flush_key_reply;
+    struct flush_key_done_reply flush_key_done_reply;
     struct enum_key_reply enum_key_reply;
+    struct set_key_info_reply set_key_info_reply;
     struct set_key_value_reply set_key_value_reply;
     struct get_key_value_reply get_key_value_reply;
     struct enum_key_value_reply enum_key_value_reply;
     struct delete_key_value_reply delete_key_value_reply;
     struct load_registry_reply load_registry_reply;
+    struct restore_registry_reply restore_registry_reply;
     struct unload_registry_reply unload_registry_reply;
     struct save_registry_reply save_registry_reply;
     struct set_registry_notification_reply set_registry_notification_reply;
@@ -6889,6 +7534,9 @@ union generic_reply
     struct create_timer_reply create_timer_reply;
     struct open_timer_reply open_timer_reply;
     struct set_timer_reply set_timer_reply;
+    struct create_timer2_reply create_timer2_reply;
+    struct set_timer2_reply set_timer2_reply;
+    struct cancel_timer2_reply cancel_timer2_reply;
     struct cancel_timer_reply cancel_timer_reply;
     struct get_timer_info_reply get_timer_info_reply;
     struct get_thread_context_reply get_thread_context_reply;
@@ -6908,6 +7556,7 @@ union generic_reply
     struct send_message_reply send_message_reply;
     struct post_quit_message_reply post_quit_message_reply;
     struct send_hardware_message_reply send_hardware_message_reply;
+    struct track_mouse_from_pointer_reply track_mouse_from_pointer_reply;
     struct get_message_reply get_message_reply;
     struct reply_message_reply reply_message_reply;
     struct accept_hardware_message_reply accept_hardware_message_reply;
@@ -6928,6 +7577,7 @@ union generic_reply
     struct set_irp_result_reply set_irp_result_reply;
     struct create_named_pipe_reply create_named_pipe_reply;
     struct set_named_pipe_info_reply set_named_pipe_info_reply;
+    struct set_named_pipe_remote_info_reply set_named_pipe_remote_info_reply;
     struct create_window_reply create_window_reply;
     struct destroy_window_reply destroy_window_reply;
     struct get_desktop_window_reply get_desktop_window_reply;
@@ -6975,7 +7625,7 @@ union generic_reply
     struct unregister_hotkey_reply unregister_hotkey_reply;
     struct attach_thread_input_reply attach_thread_input_reply;
     struct get_thread_input_reply get_thread_input_reply;
-    struct get_last_input_time_reply get_last_input_time_reply;
+    struct set_user_input_time_reply set_user_input_time_reply;
     struct get_key_state_reply get_key_state_reply;
     struct set_key_state_reply set_key_state_reply;
     struct set_foreground_window_reply set_foreground_window_reply;
@@ -7028,6 +7678,7 @@ union generic_reply
     struct create_directory_reply create_directory_reply;
     struct open_directory_reply open_directory_reply;
     struct get_directory_entries_reply get_directory_entries_reply;
+    struct query_directory_file_reply query_directory_file_reply;
     struct create_symlink_reply create_symlink_reply;
     struct open_symlink_reply open_symlink_reply;
     struct query_symlink_reply query_symlink_reply;
@@ -7055,7 +7706,14 @@ union generic_reply
     struct remove_completion_reply remove_completion_reply;
     struct get_thread_completion_reply get_thread_completion_reply;
     struct query_completion_reply query_completion_reply;
+    struct create_wait_completion_packet_reply create_wait_completion_packet_reply;
+    struct associate_wait_completion_packet_reply associate_wait_completion_packet_reply;
+    struct cancel_wait_completion_packet_reply cancel_wait_completion_packet_reply;
+    struct poll_wait_completion_packets_reply poll_wait_completion_packets_reply;
+    struct check_alert_tid_reply check_alert_tid_reply;
     struct set_completion_info_reply set_completion_info_reply;
+    struct get_fd_info_reply get_fd_info_reply;
+    struct set_fd_mode_reply set_fd_mode_reply;
     struct add_fd_completion_reply add_fd_completion_reply;
     struct set_fd_completion_mode_reply set_fd_completion_mode_reply;
     struct set_fd_disp_info_reply set_fd_disp_info_reply;
@@ -7092,8 +7750,20 @@ union generic_reply
     struct d3dkmt_object_open_name_reply d3dkmt_object_open_name_reply;
     struct d3dkmt_mutex_acquire_reply d3dkmt_mutex_acquire_reply;
     struct d3dkmt_mutex_release_reply d3dkmt_mutex_release_reply;
+    struct fsync_free_shm_idx_reply fsync_free_shm_idx_reply;
+    struct check_vm_access_reply check_vm_access_reply;
+    struct extend_mapping_reply extend_mapping_reply;
+    struct get_token_ext_info_reply get_token_ext_info_reply;
+    struct set_token_info_reply set_token_info_reply;
+    struct get_token_audit_policy_reply get_token_audit_policy_reply;
+    struct create_lowbox_token_reply create_lowbox_token_reply;
+    struct compare_tokens_reply compare_tokens_reply;
+    struct get_process_extended_info_reply get_process_extended_info_reply;
+    struct get_thread_extended_info_reply get_thread_extended_info_reply;
+    struct set_thread_extended_info_reply set_thread_extended_info_reply;
+    struct alert_thread_reply alert_thread_reply;
 };
 
-#define SERVER_PROTOCOL_VERSION 930
+#define SERVER_PROTOCOL_VERSION 931
 
 #endif /* __WINE_WINE_SERVER_PROTOCOL_H */

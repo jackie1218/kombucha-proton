@@ -1825,7 +1825,6 @@ static void test_blocking(ULONG options)
     ok(io.Status == STATUS_SUCCESS, "Status = %lx\n", io.Status);
     ok(io.Information == 1, "Information = %Iu\n", io.Information);
     ok(is_signaled(ctx.event), "event is not signaled\n");
-    todo_wine
     ok(is_signaled(ctx.client), "client is not signaled\n");
 
     if (!(options & FILE_SYNCHRONOUS_IO_ALERT))
@@ -2162,7 +2161,7 @@ static void test_pipe_with_data_state(HANDLE pipe, BOOL is_server, DWORD state)
                 std_info.AllocationSize.QuadPart, local_info.InboundQuota + local_info.OutboundQuota);
         ok(std_info.EndOfFile.QuadPart == local_info.ReadDataAvailable, "got %I64u.\n", std_info.EndOfFile.QuadPart);
         ok(std_info.NumberOfLinks == 1, "got %lu.\n", std_info.NumberOfLinks);
-        todo_wine ok(std_info.DeletePending, "got %d.\n", std_info.DeletePending);
+        ok(std_info.DeletePending, "got %d.\n", std_info.DeletePending);
         ok(!std_info.Directory, "got %d.\n", std_info.Directory);
     }
 
@@ -2181,7 +2180,6 @@ static void test_pipe_with_data_state(HANDLE pipe, BOOL is_server, DWORD state)
         ok(status == STATUS_PIPE_DISCONNECTED,
            "NtQueryInformationFile(FileNameInformation) failed: %lx\n", status);
     else
-        todo_wine_if(!is_server && state == FILE_PIPE_CLOSING_STATE)
         ok(status == STATUS_SUCCESS,
            "NtQueryInformationFile(FileNameInformation) failed: %lx\n", status);
 
@@ -2452,7 +2450,7 @@ static void test_file_info(void)
     device = CreateFileA("\\\\.\\pipe", 0, 0, NULL, OPEN_EXISTING, 0, NULL);
     ok(device != INVALID_HANDLE_VALUE, "got error %lu\n", GetLastError());
 
-    test_file_name_fail( device, STATUS_INVALID_PARAMETER, TRUE );
+    test_file_name_fail( device, STATUS_INVALID_PARAMETER, FALSE );
 
     CloseHandle( device );
 }
@@ -2592,8 +2590,8 @@ static void test_security_info(void)
     client = CreateFileA(PIPENAME, GENERIC_ALL, 0, NULL, OPEN_EXISTING, 0, NULL);
     ok(client != INVALID_HANDLE_VALUE, "CreateFile failed: %lu\n", GetLastError());
 
-    test_group(server, process_group->PrimaryGroup, TRUE);
-    test_group(client, process_group->PrimaryGroup, TRUE);
+    test_group(server, process_group->PrimaryGroup, FALSE);
+    test_group(client, process_group->PrimaryGroup, FALSE);
 
     /* set server group, client changes as well */
     ret = SetSecurityDescriptorGroup(sec_desc, world_sid, FALSE);
@@ -2650,7 +2648,6 @@ static void test_security_info(void)
     ok(ret, "SetSecurityDescriptorGroup failed\n");
     server2 = CreateNamedPipeA(PIPENAME, PIPE_ACCESS_DUPLEX | WRITE_OWNER, PIPE_TYPE_BYTE, 10,
                                0x20000, 0x20000, 0, &sec_attr);
-    todo_wine
     ok(server2 == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED,
        "CreateNamedPipe failed: %lu\n", GetLastError());
     if (server2 != INVALID_HANDLE_VALUE) CloseHandle(server2);
@@ -2704,11 +2701,9 @@ static void subtest_empty_name_pipe_operations(HANDLE handle)
     ok(status == STATUS_SUCCESS, "NtCreateEvent returned %#lx\n", status);
 
     status = NtReadFile(handle, event, NULL, NULL, &io, buffer, sizeof(buffer), NULL, NULL);
-    todo_wine
     ok(status == STATUS_INVALID_PARAMETER, "NtReadFile on \\Device\\NamedPipe: got %#lx\n", status);
 
     status = NtWriteFile(handle, event, NULL, NULL, &io, buffer, sizeof(buffer), NULL, NULL);
-    todo_wine
     ok(status == STATUS_INVALID_PARAMETER, "NtWriteFile on \\Device\\NamedPipe: got %#lx\n", status);
 
     status = NtFsControlFile(handle, event, NULL, NULL, &io, FSCTL_PIPE_PEEK, NULL, 0, &peek_buf, sizeof(peek_buf));
@@ -2717,7 +2712,6 @@ static void subtest_empty_name_pipe_operations(HANDLE handle)
         WaitForSingleObject(event, INFINITE);
         status = io.Status;
     }
-    todo_wine
     ok(status == STATUS_INVALID_PARAMETER, "FSCTL_PIPE_PEEK on \\Device\\NamedPipe: got %lx\n", status);
 
     status = NtFsControlFile(handle, event, NULL, NULL, &io, FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE, (void *)"ClientProcessId", sizeof("ClientProcessId"), &peer_pid, sizeof(peer_pid));
@@ -2726,7 +2720,6 @@ static void subtest_empty_name_pipe_operations(HANDLE handle)
         WaitForSingleObject(event, INFINITE);
         status = io.Status;
     }
-    todo_wine
     ok(status == STATUS_INVALID_PARAMETER, "FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE ClientProcessId on \\Device\\NamedPipe: got %lx\n", status);
 
     status = NtFsControlFile(handle, event, NULL, NULL, &io, FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE, (void *)"ServerProcessId", sizeof("ServerProcessId"), &peer_pid, sizeof(peer_pid));
@@ -2735,7 +2728,6 @@ static void subtest_empty_name_pipe_operations(HANDLE handle)
         WaitForSingleObject(event, INFINITE);
         status = io.Status;
     }
-    todo_wine
     ok(status == STATUS_INVALID_PARAMETER, "FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE ServerProcessId on \\Device\\NamedPipe: got %lx\n", status);
 
     for (i = 0; i < ARRAY_SIZE(fsctl_tests); i++)
@@ -2797,7 +2789,7 @@ static void test_empty_name(void)
     status = pNtCreateNamedPipeFile(&hpipe, GENERIC_READ | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, &attr,
             &io, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_CREATE, FILE_SYNCHRONOUS_IO_NONALERT,
             0, 0, 0, 3, 4096, 4096, &timeout);
-    todo_wine ok(status == STATUS_OBJECT_NAME_INVALID, "Got unexpected status %#lx.\n", status);
+    ok(status == STATUS_OBJECT_NAME_INVALID, "Got unexpected status %#lx.\n", status);
     if (!status)
         CloseHandle(hpipe);
 
@@ -2818,7 +2810,7 @@ static void test_empty_name(void)
     attr.ObjectName               = &name;
 
     status = pNtCreateDirectoryObject(&hdirectory, GENERIC_READ | SYNCHRONIZE, &attr);
-    todo_wine ok(status == STATUS_OBJECT_TYPE_MISMATCH, "Got unexpected status %#lx.\n", status);
+    ok(status == STATUS_OBJECT_TYPE_MISMATCH, "Got unexpected status %#lx.\n", status);
 
     status = NtCreateFile(&hdirectory, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &attr, &io, NULL, 0,
             FILE_SHARE_READ|FILE_SHARE_WRITE, FILE_OPEN, 0, NULL, 0 );
@@ -2851,7 +2843,7 @@ static void test_empty_name(void)
     status = pNtCreateNamedPipeFile(&handle, GENERIC_READ | SYNCHRONIZE, &attr,
             &io, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT,
             0, 0, 0, 1, 4096, 4096, &timeout);
-    todo_wine ok(status == STATUS_OBJECT_NAME_NOT_FOUND, "Got unexpected status %#lx.\n", status);
+    ok(status == STATUS_OBJECT_NAME_NOT_FOUND, "Got unexpected status %#lx.\n", status);
 
     status = pNtCreateNamedPipeFile(&hpipe2, GENERIC_READ | SYNCHRONIZE, &attr,
             &io, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_CREATE, FILE_SYNCHRONOUS_IO_NONALERT,
@@ -3005,8 +2997,8 @@ static void subtest_pipe_name(const struct pipe_name_test *pnt)
 static void test_pipe_names(void)
 {
     static const struct pipe_name_test tests[] = {
-        { L"\\Device\\NamedPipe"                 , STATUS_OBJECT_NAME_INVALID, TRUE },
-        { L"\\Device\\NamedPipe\\"               , STATUS_OBJECT_NAME_INVALID, TRUE },
+        { L"\\Device\\NamedPipe"                 , STATUS_OBJECT_NAME_INVALID },
+        { L"\\Device\\NamedPipe\\"               , STATUS_OBJECT_NAME_INVALID },
         { L"\\Device\\NamedPipe\\\\"             , STATUS_SUCCESS },
         { L"\\Device\\NamedPipe\\wine-test\\"    , STATUS_SUCCESS, 0, L"\\Device\\NamedPipe\\wine-test" },
         { L"\\Device\\NamedPipe\\wine/test"      , STATUS_SUCCESS, 0, L"\\Device\\NamedPipe\\wine\\test" },
@@ -3249,6 +3241,81 @@ static void test_pipe_directory_listing(void)
     CloseHandle( hdirectory );
 }
 
+static void test_k4_pipe_conformance(void)
+{
+    HANDLE server, client;
+    IO_STATUS_BLOCK io;
+    OBJECT_ATTRIBUTES attr;
+    UNICODE_STRING name;
+    NTSTATUS status;
+    char msg1[] = "msg1", msg2[] = "second";
+    char peek_buf[sizeof(FILE_PIPE_PEEK_BUFFER) + 64];
+    FILE_PIPE_PEEK_BUFFER *peek = (FILE_PIPE_PEEK_BUFFER *)peek_buf;
+    ULONG session_id = 0xdeadbeef, expected_session = 0;
+    WCHAR comp_name[256];
+
+    /* 1. Pipe handle with FILE_APPEND_DATA (without FILE_WRITE_DATA) must fail write and flush */
+    status = create_pipe(&server, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT);
+    ok(!status, "create_pipe failed: %#lx\n", status);
+
+    RtlInitUnicodeString(&name, testpipe_nt);
+    InitializeObjectAttributes(&attr, &name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    status = NtOpenFile(&client, FILE_APPEND_DATA | SYNCHRONIZE, &attr, &io,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT);
+    ok(!status, "NtOpenFile with FILE_APPEND_DATA failed: %#lx\n", status);
+
+    status = NtWriteFile(client, NULL, NULL, NULL, &io, msg1, sizeof(msg1), NULL, NULL);
+    ok(status == STATUS_ACCESS_DENIED, "NtWriteFile on pipe with FILE_APPEND_DATA only returned %#lx\n", status);
+
+    status = NtFlushBuffersFile(client, &io);
+    ok(status == STATUS_ACCESS_DENIED, "NtFlushBuffersFile on pipe with FILE_APPEND_DATA only returned %#lx\n", status);
+
+    CloseHandle(client);
+    CloseHandle(server);
+
+    /* 2. FSCTL_PIPE_PEEK NumberOfMessages with 2 queued messages in message mode */
+    create_pipe_pair(&server, &client, PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 4096);
+
+    status = NtWriteFile(client, NULL, NULL, NULL, &io, msg1, sizeof(msg1), NULL, NULL);
+    ok(!status, "NtWriteFile 1 failed: %#lx\n", status);
+    status = NtWriteFile(client, NULL, NULL, NULL, &io, msg2, sizeof(msg2), NULL, NULL);
+    ok(!status, "NtWriteFile 2 failed: %#lx\n", status);
+
+    memset(peek_buf, 0, sizeof(peek_buf));
+    status = NtFsControlFile(server, NULL, NULL, NULL, &io, FSCTL_PIPE_PEEK,
+                             NULL, 0, peek_buf, sizeof(peek_buf));
+    ok(!status, "FSCTL_PIPE_PEEK failed: %#lx\n", status);
+    ok(peek->NumberOfMessages == 2, "expected NumberOfMessages == 2, got %lu\n", peek->NumberOfMessages);
+    ok(peek->MessageLength == sizeof(msg1), "expected MessageLength %Iu, got %lu\n", sizeof(msg1), peek->MessageLength);
+
+    /* 3. FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE: ClientSessionId, ServerSessionId, ClientComputerName */
+    ProcessIdToSessionId(GetCurrentProcessId(), &expected_session);
+
+    session_id = 0xdeadbeef;
+    status = NtFsControlFile(server, NULL, NULL, NULL, &io, FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE,
+                             (void *)"ClientSessionId", sizeof("ClientSessionId"),
+                             &session_id, sizeof(session_id));
+    ok(!status, "ClientSessionId failed: %#lx\n", status);
+    ok(session_id == expected_session, "got ClientSessionId %lu, expected %lu\n", session_id, expected_session);
+
+    session_id = 0xdeadbeef;
+    status = NtFsControlFile(client, NULL, NULL, NULL, &io, FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE,
+                             (void *)"ServerSessionId", sizeof("ServerSessionId"),
+                             &session_id, sizeof(session_id));
+    ok(!status, "ServerSessionId failed: %#lx\n", status);
+    ok(session_id == expected_session, "got ServerSessionId %lu, expected %lu\n", session_id, expected_session);
+
+    memset(comp_name, 0xcc, sizeof(comp_name));
+    status = NtFsControlFile(server, NULL, NULL, NULL, &io, FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE,
+                             (void *)"ClientComputerName", sizeof("ClientComputerName"),
+                             comp_name, sizeof(comp_name));
+    ok(!status, "ClientComputerName failed: %#lx\n", status);
+    ok(io.Information >= sizeof(WCHAR), "unexpected ClientComputerName length %Iu\n", io.Information);
+
+    CloseHandle(client);
+    CloseHandle(server);
+}
+
 START_TEST(pipe)
 {
     char **argv;
@@ -3329,4 +3396,5 @@ START_TEST(pipe)
     pipe_for_each_state(create_pipe_server, connect_and_write_pipe, test_pipe_with_data_state);
     pipe_for_each_state(create_local_info_test_pipe, connect_pipe_reader, test_pipe_local_info);
     test_pipe_directory_listing();
+    test_k4_pipe_conformance();
 }

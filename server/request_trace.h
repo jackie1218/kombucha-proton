@@ -22,9 +22,11 @@ static void dump_varargs_apc_call( const char *prefix, data_size_t size );
 static void dump_varargs_apc_result( const char *prefix, data_size_t size );
 static void dump_varargs_bytes( const char *prefix, data_size_t size );
 static void dump_varargs_contexts( const char *prefix, data_size_t size );
+static void dump_varargs_cpu_topology_override( const char *prefix, data_size_t size );
 static void dump_varargs_cursor_positions( const char *prefix, data_size_t size );
 static void dump_varargs_debug_event( const char *prefix, data_size_t size );
 static void dump_varargs_directory_entries( const char *prefix, data_size_t size );
+static void dump_varargs_directory_file_entries( const char *prefix, data_size_t size );
 static void dump_varargs_filesystem_event( const char *prefix, data_size_t size );
 static void dump_varargs_handle_infos( const char *prefix, data_size_t size );
 static void dump_varargs_ints( const char *prefix, data_size_t size );
@@ -125,6 +127,7 @@ static void dump_init_process_done_request( const struct init_process_done_reque
 {
     dump_uint64( " teb=", &req->teb );
     dump_uint64( ", peb=", &req->peb );
+    dump_uint64( ", ldt_copy=", &req->ldt_copy );
 }
 
 static void dump_init_process_done_reply( const struct init_process_done_reply *req )
@@ -139,6 +142,7 @@ static void dump_init_first_thread_request( const struct init_first_thread_reque
     fprintf( stderr, ", debug_level=%d", req->debug_level );
     fprintf( stderr, ", reply_fd=%d", req->reply_fd );
     fprintf( stderr, ", wait_fd=%d", req->wait_fd );
+    dump_varargs_cpu_topology_override( ", cpu_override=", cur_size );
 }
 
 static void dump_init_first_thread_reply( const struct init_first_thread_reply *req )
@@ -191,6 +195,7 @@ static void dump_terminate_thread_reply( const struct terminate_thread_reply *re
 static void dump_get_process_info_request( const struct get_process_info_request *req )
 {
     fprintf( stderr, " handle=%04x", req->handle );
+    fprintf( stderr, ", access=%08x", req->access );
 }
 
 static void dump_get_process_info_reply( const struct get_process_info_reply *req )
@@ -258,6 +263,10 @@ static void dump_set_process_info_request( const struct set_process_info_request
     fprintf( stderr, ", base_priority=%d", req->base_priority );
     fprintf( stderr, ", disable_boost=%d", req->disable_boost );
     fprintf( stderr, ", token=%04x", req->token );
+    fprintf( stderr, ", error_mode=%08x", req->error_mode );
+    fprintf( stderr, ", debug_flags=%08x", req->debug_flags );
+    fprintf( stderr, ", power_throttling_control=%08x", req->power_throttling_control );
+    fprintf( stderr, ", power_throttling_state=%08x", req->power_throttling_state );
     fprintf( stderr, ", mask=%d", req->mask );
 }
 
@@ -313,16 +322,19 @@ static void dump_set_thread_info_request( const struct set_thread_info_request *
 static void dump_suspend_thread_request( const struct suspend_thread_request *req )
 {
     fprintf( stderr, " handle=%04x", req->handle );
+    fprintf( stderr, ", waited_handle=%04x", req->waited_handle );
 }
 
 static void dump_suspend_thread_reply( const struct suspend_thread_reply *req )
 {
     fprintf( stderr, " count=%d", req->count );
+    fprintf( stderr, ", wait_handle=%04x", req->wait_handle );
 }
 
 static void dump_resume_thread_request( const struct resume_thread_request *req )
 {
     fprintf( stderr, " handle=%04x", req->handle );
+    fprintf( stderr, ", alert=%d", req->alert );
 }
 
 static void dump_resume_thread_reply( const struct resume_thread_reply *req )
@@ -411,6 +423,7 @@ static void dump_set_object_permanence_request( const struct set_object_permanen
 static void dump_open_process_request( const struct open_process_request *req )
 {
     fprintf( stderr, " pid=%04x", req->pid );
+    fprintf( stderr, ", tid=%04x", req->tid );
     fprintf( stderr, ", access=%08x", req->access );
     fprintf( stderr, ", attributes=%08x", req->attributes );
 }
@@ -423,6 +436,7 @@ static void dump_open_process_reply( const struct open_process_reply *req )
 static void dump_open_thread_request( const struct open_thread_request *req )
 {
     fprintf( stderr, " tid=%04x", req->tid );
+    fprintf( stderr, ", pid=%04x", req->pid );
     fprintf( stderr, ", access=%08x", req->access );
     fprintf( stderr, ", attributes=%08x", req->attributes );
 }
@@ -736,6 +750,7 @@ static void dump_lock_file_request( const struct lock_file_request *req )
     fprintf( stderr, " handle=%04x", req->handle );
     dump_uint64( ", offset=", &req->offset );
     dump_uint64( ", count=", &req->count );
+    fprintf( stderr, ", key=%08x", req->key );
     fprintf( stderr, ", shared=%d", req->shared );
     fprintf( stderr, ", wait=%d", req->wait );
 }
@@ -751,6 +766,16 @@ static void dump_unlock_file_request( const struct unlock_file_request *req )
     fprintf( stderr, " handle=%04x", req->handle );
     dump_uint64( ", offset=", &req->offset );
     dump_uint64( ", count=", &req->count );
+    fprintf( stderr, ", key=%08x", req->key );
+}
+
+static void dump_check_file_lock_request( const struct check_file_lock_request *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
+    dump_uint64( ", offset=", &req->offset );
+    dump_uint64( ", count=", &req->count );
+    fprintf( stderr, ", key=%08x", req->key );
+    fprintf( stderr, ", write=%d", req->write );
 }
 
 static void dump_recv_socket_request( const struct recv_socket_request *req )
@@ -765,6 +790,7 @@ static void dump_recv_socket_reply( const struct recv_socket_reply *req )
     fprintf( stderr, " wait=%04x", req->wait );
     fprintf( stderr, ", options=%08x", req->options );
     fprintf( stderr, ", nonblocking=%d", req->nonblocking );
+    fprintf( stderr, ", ctrlrecv_options=%08x", req->ctrlrecv_options );
 }
 
 static void dump_send_socket_request( const struct send_socket_request *req )
@@ -936,6 +962,7 @@ static void dump_get_image_view_info_reply( const struct get_image_view_info_rep
 {
     dump_uint64( " base=", &req->base );
     dump_uint64( ", size=", &req->size );
+    fprintf( stderr, ", flags=%08x", req->flags );
 }
 
 static void dump_unmap_view_request( const struct unmap_view_request *req )
@@ -1118,11 +1145,26 @@ static void dump_flush_key_request( const struct flush_key_request *req )
     fprintf( stderr, " hkey=%04x", req->hkey );
 }
 
+static void dump_flush_key_reply( const struct flush_key_reply *req )
+{
+    dump_abstime( " timestamp_counter=", &req->timestamp_counter );
+    fprintf( stderr, ", total=%u", req->total );
+    fprintf( stderr, ", branch_count=%d", req->branch_count );
+    dump_varargs_bytes( ", data=", cur_size );
+}
+
+static void dump_flush_key_done_request( const struct flush_key_done_request *req )
+{
+    dump_abstime( " timestamp_counter=", &req->timestamp_counter );
+    fprintf( stderr, ", branch=%d", req->branch );
+}
+
 static void dump_enum_key_request( const struct enum_key_request *req )
 {
     fprintf( stderr, " hkey=%04x", req->hkey );
     fprintf( stderr, ", index=%d", req->index );
     fprintf( stderr, ", info_class=%d", req->info_class );
+    fprintf( stderr, ", query=%d", req->query );
 }
 
 static void dump_enum_key_reply( const struct enum_key_reply *req )
@@ -1134,10 +1176,18 @@ static void dump_enum_key_reply( const struct enum_key_reply *req )
     fprintf( stderr, ", max_value=%d", req->max_value );
     fprintf( stderr, ", max_data=%d", req->max_data );
     dump_timeout( ", modif=", &req->modif );
+    fprintf( stderr, ", flags=%08x", req->flags );
     fprintf( stderr, ", total=%u", req->total );
     fprintf( stderr, ", namelen=%u", req->namelen );
     dump_varargs_unicode_str( ", name=", min( cur_size, req->namelen ));
     dump_varargs_unicode_str( ", class=", cur_size );
+}
+
+static void dump_set_key_info_request( const struct set_key_info_request *req )
+{
+    fprintf( stderr, " hkey=%04x", req->hkey );
+    fprintf( stderr, ", info_class=%d", req->info_class );
+    dump_varargs_bytes( ", data=", cur_size );
 }
 
 static void dump_set_key_value_request( const struct set_key_value_request *req )
@@ -1187,7 +1237,21 @@ static void dump_delete_key_value_request( const struct delete_key_value_request
 static void dump_load_registry_request( const struct load_registry_request *req )
 {
     fprintf( stderr, " file=%04x", req->file );
+    fprintf( stderr, ", flags=%08x", req->flags );
+    fprintf( stderr, ", access=%08x", req->access );
     dump_varargs_object_attributes( ", objattr=", cur_size );
+}
+
+static void dump_load_registry_reply( const struct load_registry_reply *req )
+{
+    fprintf( stderr, " hkey=%04x", req->hkey );
+}
+
+static void dump_restore_registry_request( const struct restore_registry_request *req )
+{
+    fprintf( stderr, " hkey=%04x", req->hkey );
+    fprintf( stderr, ", file=%04x", req->file );
+    fprintf( stderr, ", flags=%08x", req->flags );
 }
 
 static void dump_unload_registry_request( const struct unload_registry_request *req )
@@ -1200,7 +1264,12 @@ static void dump_unload_registry_request( const struct unload_registry_request *
 static void dump_save_registry_request( const struct save_registry_request *req )
 {
     fprintf( stderr, " hkey=%04x", req->hkey );
-    fprintf( stderr, ", file=%04x", req->file );
+}
+
+static void dump_save_registry_reply( const struct save_registry_reply *req )
+{
+    fprintf( stderr, " total=%u", req->total );
+    dump_varargs_bytes( ", data=", cur_size );
 }
 
 static void dump_set_registry_notification_request( const struct set_registry_notification_request *req )
@@ -1209,6 +1278,10 @@ static void dump_set_registry_notification_request( const struct set_registry_no
     fprintf( stderr, ", event=%04x", req->event );
     fprintf( stderr, ", subtree=%d", req->subtree );
     fprintf( stderr, ", filter=%08x", req->filter );
+    dump_uint64( ", user=", &req->user );
+    dump_uint64( ", iosb=", &req->iosb );
+    dump_uint64( ", apc=", &req->apc );
+    dump_uint64( ", apc_context=", &req->apc_context );
 }
 
 static void dump_rename_key_request( const struct rename_key_request *req )
@@ -1249,11 +1322,37 @@ static void dump_set_timer_request( const struct set_timer_request *req )
     dump_uint64( ", callback=", &req->callback );
     dump_uint64( ", arg=", &req->arg );
     fprintf( stderr, ", period=%d", req->period );
+    fprintf( stderr, ", allow_irtimer=%d", req->allow_irtimer );
 }
 
 static void dump_set_timer_reply( const struct set_timer_reply *req )
 {
     fprintf( stderr, " signaled=%d", req->signaled );
+}
+
+static void dump_create_timer2_request( const struct create_timer2_request *req )
+{
+    fprintf( stderr, " access=%08x", req->access );
+    fprintf( stderr, ", attributes=%08x", req->attributes );
+    dump_varargs_object_attributes( ", objattr=", cur_size );
+}
+
+static void dump_create_timer2_reply( const struct create_timer2_reply *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
+}
+
+static void dump_set_timer2_request( const struct set_timer2_request *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
+    dump_timeout( ", expire=", &req->expire );
+    dump_timeout( ", period=", &req->period );
+    dump_timeout( ", tolerance=", &req->tolerance );
+}
+
+static void dump_cancel_timer2_request( const struct cancel_timer2_request *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
 }
 
 static void dump_cancel_timer_request( const struct cancel_timer_request *req )
@@ -1455,6 +1554,18 @@ static void dump_send_hardware_message_reply( const struct send_hardware_message
     fprintf( stderr, ", prev_y=%d", req->prev_y );
     fprintf( stderr, ", new_x=%d", req->new_x );
     fprintf( stderr, ", new_y=%d", req->new_y );
+}
+
+static void dump_track_mouse_from_pointer_request( const struct track_mouse_from_pointer_request *req )
+{
+    fprintf( stderr, " win=%08x", req->win );
+    fprintf( stderr, ", msg=%08x", req->msg );
+    fprintf( stderr, ", pointer_id=%08x", req->pointer_id );
+}
+
+static void dump_track_mouse_from_pointer_reply( const struct track_mouse_from_pointer_reply *req )
+{
+    fprintf( stderr, " cursor_pos_updated=%d", req->cursor_pos_updated );
 }
 
 static void dump_get_message_request( const struct get_message_request *req )
@@ -1676,6 +1787,13 @@ static void dump_set_named_pipe_info_request( const struct set_named_pipe_info_r
 {
     fprintf( stderr, " handle=%04x", req->handle );
     fprintf( stderr, ", flags=%08x", req->flags );
+}
+
+static void dump_set_named_pipe_remote_info_request( const struct set_named_pipe_remote_info_request *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
+    dump_timeout( ", collect_data_time=", &req->collect_data_time );
+    fprintf( stderr, ", max_collection_count=%08x", req->max_collection_count );
 }
 
 static void dump_create_window_request( const struct create_window_request *req )
@@ -2159,6 +2277,7 @@ static void dump_set_user_object_info_request( const struct set_user_object_info
     fprintf( stderr, " handle=%04x", req->handle );
     fprintf( stderr, ", flags=%08x", req->flags );
     fprintf( stderr, ", obj_flags=%08x", req->obj_flags );
+    dump_timeout( ", close_timeout=", &req->close_timeout );
 }
 
 static void dump_set_user_object_info_reply( const struct set_user_object_info_reply *req )
@@ -2212,11 +2331,12 @@ static void dump_get_thread_input_reply( const struct get_thread_input_reply *re
     dump_obj_locator( " locator=", &req->locator );
 }
 
-static void dump_get_last_input_time_request( const struct get_last_input_time_request *req )
+static void dump_set_user_input_time_request( const struct set_user_input_time_request *req )
 {
+    fprintf( stderr, " set=%d", req->set );
 }
 
-static void dump_get_last_input_time_reply( const struct get_last_input_time_reply *req )
+static void dump_set_user_input_time_reply( const struct set_user_input_time_reply *req )
 {
     fprintf( stderr, " time=%08x", req->time );
 }
@@ -2563,13 +2683,15 @@ static void dump_remove_clipboard_listener_request( const struct remove_clipboar
 
 static void dump_create_token_request( const struct create_token_request *req )
 {
-    dump_luid( " token_id=", &req->token_id );
+    dump_luid( " auth_id=", &req->auth_id );
+    dump_luid( ", source_id=", &req->source_id );
+    fprintf( stderr, ", source_name_lo=%08x", req->source_name_lo );
+    fprintf( stderr, ", source_name_hi=%08x", req->source_name_hi );
     fprintf( stderr, ", access=%08x", req->access );
     fprintf( stderr, ", primary=%d", req->primary );
     fprintf( stderr, ", impersonation_level=%d", req->impersonation_level );
     dump_abstime( ", expire=", &req->expire );
     fprintf( stderr, ", group_count=%d", req->group_count );
-    fprintf( stderr, ", primary_group=%d", req->primary_group );
     fprintf( stderr, ", priv_count=%d", req->priv_count );
 }
 
@@ -2613,6 +2735,7 @@ static void dump_adjust_token_privileges_request( const struct adjust_token_priv
     fprintf( stderr, " handle=%04x", req->handle );
     fprintf( stderr, ", disable_all=%d", req->disable_all );
     fprintf( stderr, ", get_modified_state=%d", req->get_modified_state );
+    fprintf( stderr, ", prev_len=%08x", req->prev_len );
     dump_varargs_luid_attr( ", privileges=", cur_size );
 }
 
@@ -2652,6 +2775,7 @@ static void dump_duplicate_token_request( const struct duplicate_token_request *
     fprintf( stderr, ", access=%08x", req->access );
     fprintf( stderr, ", primary=%d", req->primary );
     fprintf( stderr, ", impersonation_level=%d", req->impersonation_level );
+    fprintf( stderr, ", effective_only=%d", req->effective_only );
     dump_varargs_object_attributes( ", objattr=", cur_size );
 }
 
@@ -2665,8 +2789,10 @@ static void dump_filter_token_request( const struct filter_token_request *req )
     fprintf( stderr, " handle=%04x", req->handle );
     fprintf( stderr, ", flags=%08x", req->flags );
     fprintf( stderr, ", privileges_size=%u", req->privileges_size );
+    fprintf( stderr, ", disable_sids_size=%u", req->disable_sids_size );
     dump_varargs_luid_attr( ", privileges=", min( cur_size, req->privileges_size ));
-    dump_varargs_sid( ", disable_sids=", cur_size );
+    dump_varargs_bytes( ", disable_sids=", min( cur_size, req->disable_sids_size ));
+    dump_varargs_bytes( ", restrict_sids=", cur_size );
 }
 
 static void dump_filter_token_reply( const struct filter_token_reply *req )
@@ -2706,6 +2832,7 @@ static void dump_get_token_groups_request( const struct get_token_groups_request
 {
     fprintf( stderr, " handle=%04x", req->handle );
     fprintf( stderr, ", attr_mask=%08x", req->attr_mask );
+    fprintf( stderr, ", which=%08x", req->which );
 }
 
 static void dump_get_token_groups_reply( const struct get_token_groups_reply *req )
@@ -2737,6 +2864,7 @@ static void dump_set_security_object_request( const struct set_security_object_r
 {
     fprintf( stderr, " handle=%04x", req->handle );
     fprintf( stderr, ", security_info=%08x", req->security_info );
+    fprintf( stderr, ", sd_status=%08x", req->sd_status );
     dump_varargs_security_descriptor( ", sd=", cur_size );
 }
 
@@ -2813,6 +2941,8 @@ static void dump_set_mailslot_info_reply( const struct set_mailslot_info_reply *
 static void dump_create_directory_request( const struct create_directory_request *req )
 {
     fprintf( stderr, " access=%08x", req->access );
+    fprintf( stderr, ", shadow=%04x", req->shadow );
+    fprintf( stderr, ", flags=%08x", req->flags );
     dump_varargs_object_attributes( ", objattr=", cur_size );
 }
 
@@ -2846,6 +2976,18 @@ static void dump_get_directory_entries_reply( const struct get_directory_entries
     fprintf( stderr, " total_len=%u", req->total_len );
     fprintf( stderr, ", count=%08x", req->count );
     dump_varargs_directory_entries( ", entries=", cur_size );
+}
+
+static void dump_query_directory_file_request( const struct query_directory_file_request *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
+    fprintf( stderr, ", restart_scan=%08x", req->restart_scan );
+}
+
+static void dump_query_directory_file_reply( const struct query_directory_file_reply *req )
+{
+    fprintf( stderr, " total_len=%u", req->total_len );
+    dump_varargs_directory_file_entries( ", entries=", cur_size );
 }
 
 static void dump_create_symlink_request( const struct create_symlink_request *req )
@@ -2894,6 +3036,11 @@ static void dump_get_object_info_reply( const struct get_object_info_reply *req 
     fprintf( stderr, " access=%08x", req->access );
     fprintf( stderr, ", ref_count=%08x", req->ref_count );
     fprintf( stderr, ", handle_count=%08x", req->handle_count );
+    fprintf( stderr, ", attributes=%08x", req->attributes );
+    dump_timeout( ", creation_time=", &req->creation_time );
+    fprintf( stderr, ", name_len=%08x", req->name_len );
+    fprintf( stderr, ", type_len=%08x", req->type_len );
+    fprintf( stderr, ", sd_len=%08x", req->sd_len );
 }
 
 static void dump_get_object_name_request( const struct get_object_name_request *req )
@@ -2924,6 +3071,7 @@ static void dump_get_object_types_request( const struct get_object_types_request
 static void dump_get_object_types_reply( const struct get_object_types_reply *req )
 {
     fprintf( stderr, " count=%d", req->count );
+    fprintf( stderr, ", total_size=%u", req->total_size );
     dump_varargs_object_types_info( ", info=", cur_size );
 }
 
@@ -3028,6 +3176,7 @@ static void dump_get_kernel_object_handle_reply( const struct get_kernel_object_
 static void dump_make_process_system_request( const struct make_process_system_request *req )
 {
     fprintf( stderr, " handle=%04x", req->handle );
+    dump_timeout( ", desktop_close_timeout=", &req->desktop_close_timeout );
 }
 
 static void dump_make_process_system_reply( const struct make_process_system_reply *req )
@@ -3049,6 +3198,7 @@ static void dump_get_token_info_reply( const struct get_token_info_reply *req )
 {
     dump_luid( " token_id=", &req->token_id );
     dump_luid( ", modified_id=", &req->modified_id );
+    dump_luid( ", auth_id=", &req->auth_id );
     fprintf( stderr, ", session_id=%08x", req->session_id );
     fprintf( stderr, ", primary=%d", req->primary );
     fprintf( stderr, ", impersonation_level=%d", req->impersonation_level );
@@ -3056,6 +3206,7 @@ static void dump_get_token_info_reply( const struct get_token_info_reply *req )
     fprintf( stderr, ", is_elevated=%d", req->is_elevated );
     fprintf( stderr, ", group_count=%d", req->group_count );
     fprintf( stderr, ", privilege_count=%d", req->privilege_count );
+    fprintf( stderr, ", flags=%08x", req->flags );
 }
 
 static void dump_create_linked_token_request( const struct create_linked_token_request *req )
@@ -3140,11 +3291,74 @@ static void dump_query_completion_reply( const struct query_completion_reply *re
     fprintf( stderr, " depth=%08x", req->depth );
 }
 
+static void dump_create_wait_completion_packet_request( const struct create_wait_completion_packet_request *req )
+{
+    fprintf( stderr, " access=%08x", req->access );
+    dump_varargs_object_attributes( ", objattr=", cur_size );
+}
+
+static void dump_create_wait_completion_packet_reply( const struct create_wait_completion_packet_reply *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
+}
+
+static void dump_associate_wait_completion_packet_request( const struct associate_wait_completion_packet_request *req )
+{
+    fprintf( stderr, " packet=%04x", req->packet );
+    dump_uint64( ", ckey=", &req->ckey );
+    dump_uint64( ", cvalue=", &req->cvalue );
+    dump_uint64( ", information=", &req->information );
+    fprintf( stderr, ", completion=%04x", req->completion );
+    fprintf( stderr, ", target=%04x", req->target );
+    fprintf( stderr, ", status=%08x", req->status );
+}
+
+static void dump_associate_wait_completion_packet_reply( const struct associate_wait_completion_packet_reply *req )
+{
+    fprintf( stderr, " already_signaled=%d", req->already_signaled );
+}
+
+static void dump_cancel_wait_completion_packet_request( const struct cancel_wait_completion_packet_request *req )
+{
+    fprintf( stderr, " packet=%04x", req->packet );
+    fprintf( stderr, ", remove_signaled=%d", req->remove_signaled );
+}
+
+static void dump_poll_wait_completion_packets_request( const struct poll_wait_completion_packets_request *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
+    fprintf( stderr, ", pulse=%d", req->pulse );
+}
+
+static void dump_check_alert_tid_request( const struct check_alert_tid_request *req )
+{
+    fprintf( stderr, " tid=%04x", req->tid );
+}
+
 static void dump_set_completion_info_request( const struct set_completion_info_request *req )
 {
     fprintf( stderr, " handle=%04x", req->handle );
     dump_uint64( ", ckey=", &req->ckey );
     fprintf( stderr, ", chandle=%04x", req->chandle );
+    fprintf( stderr, ", replace=%d", req->replace );
+}
+
+static void dump_get_fd_info_request( const struct get_fd_info_request *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
+}
+
+static void dump_get_fd_info_reply( const struct get_fd_info_reply *req )
+{
+    fprintf( stderr, " access=%08x", req->access );
+    fprintf( stderr, ", options=%08x", req->options );
+    fprintf( stderr, ", delete_pending=%d", req->delete_pending );
+}
+
+static void dump_set_fd_mode_request( const struct set_fd_mode_request *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
+    fprintf( stderr, ", options=%08x", req->options );
 }
 
 static void dump_add_fd_completion_request( const struct add_fd_completion_request *req )
@@ -3396,6 +3610,7 @@ static void dump_get_inproc_sync_fd_reply( const struct get_inproc_sync_fd_reply
 {
     fprintf( stderr, " type=%d", req->type );
     fprintf( stderr, ", access=%08x", req->access );
+    fprintf( stderr, ", fsync_shm_idx=%08x", req->fsync_shm_idx );
 }
 
 static void dump_get_inproc_alert_fd_request( const struct get_inproc_alert_fd_request *req )
@@ -3405,6 +3620,7 @@ static void dump_get_inproc_alert_fd_request( const struct get_inproc_alert_fd_r
 static void dump_get_inproc_alert_fd_reply( const struct get_inproc_alert_fd_reply *req )
 {
     fprintf( stderr, " handle=%04x", req->handle );
+    fprintf( stderr, ", fsync_shm_idx=%08x", req->fsync_shm_idx );
 }
 
 static void dump_d3dkmt_object_create_request( const struct d3dkmt_object_create_request *req )
@@ -3509,6 +3725,154 @@ static void dump_d3dkmt_mutex_release_request( const struct d3dkmt_mutex_release
     dump_varargs_bytes( ", runtime=", cur_size );
 }
 
+static void dump_fsync_free_shm_idx_request( const struct fsync_free_shm_idx_request *req )
+{
+    fprintf( stderr, " shm_idx=%08x", req->shm_idx );
+}
+
+static void dump_check_vm_access_request( const struct check_vm_access_request *req )
+{
+    fprintf( stderr, " process=%04x", req->process );
+    fprintf( stderr, ", access=%08x", req->access );
+}
+
+static void dump_check_vm_access_reply( const struct check_vm_access_reply *req )
+{
+    fprintf( stderr, " is_self=%d", req->is_self );
+}
+
+static void dump_extend_mapping_request( const struct extend_mapping_request *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
+    dump_uint64( ", size=", &req->size );
+}
+
+static void dump_extend_mapping_reply( const struct extend_mapping_reply *req )
+{
+    dump_uint64( " size=", &req->size );
+}
+
+static void dump_get_token_ext_info_request( const struct get_token_ext_info_request *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
+    fprintf( stderr, ", access=%08x", req->access );
+}
+
+static void dump_get_token_ext_info_reply( const struct get_token_ext_info_reply *req )
+{
+    dump_luid( " origin_id=", &req->origin_id );
+    dump_luid( ", source_id=", &req->source_id );
+    dump_abstime( ", expire=", &req->expire );
+    fprintf( stderr, ", source_name_lo=%08x", req->source_name_lo );
+    fprintf( stderr, ", source_name_hi=%08x", req->source_name_hi );
+    fprintf( stderr, ", mandatory_policy=%08x", req->mandatory_policy );
+    fprintf( stderr, ", appcontainer_number=%08x", req->appcontainer_number );
+    fprintf( stderr, ", flags=%08x", req->flags );
+}
+
+static void dump_set_token_info_request( const struct set_token_info_request *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
+    fprintf( stderr, ", info_class=%08x", req->info_class );
+    fprintf( stderr, ", val=%08x", req->val );
+    dump_luid( ", luid_val=", &req->luid_val );
+    fprintf( stderr, ", linked_handle=%04x", req->linked_handle );
+    dump_varargs_bytes( ", data=", cur_size );
+}
+
+static void dump_get_token_audit_policy_request( const struct get_token_audit_policy_request *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
+}
+
+static void dump_get_token_audit_policy_reply( const struct get_token_audit_policy_reply *req )
+{
+    dump_varargs_bytes( " policy=", cur_size );
+}
+
+static void dump_create_lowbox_token_request( const struct create_lowbox_token_request *req )
+{
+    fprintf( stderr, " token=%04x", req->token );
+    fprintf( stderr, ", access=%08x", req->access );
+    fprintf( stderr, ", capability_count=%08x", req->capability_count );
+    dump_varargs_object_attributes( ", objattr=", cur_size );
+}
+
+static void dump_create_lowbox_token_reply( const struct create_lowbox_token_reply *req )
+{
+    fprintf( stderr, " new_handle=%04x", req->new_handle );
+}
+
+static void dump_compare_tokens_request( const struct compare_tokens_request *req )
+{
+    fprintf( stderr, " first=%04x", req->first );
+    fprintf( stderr, ", second=%04x", req->second );
+}
+
+static void dump_compare_tokens_reply( const struct compare_tokens_reply *req )
+{
+    fprintf( stderr, " equal=%d", req->equal );
+}
+
+static void dump_get_process_extended_info_request( const struct get_process_extended_info_request *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
+    fprintf( stderr, ", access=%08x", req->access );
+}
+
+static void dump_get_process_extended_info_reply( const struct get_process_extended_info_reply *req )
+{
+    dump_timeout( " sequence_number=", &req->sequence_number );
+    fprintf( stderr, ", handle_count=%08x", req->handle_count );
+    fprintf( stderr, ", cookie=%08x", req->cookie );
+    fprintf( stderr, ", error_mode=%08x", req->error_mode );
+    fprintf( stderr, ", flags=%08x", req->flags );
+    fprintf( stderr, ", power_throttling_control=%08x", req->power_throttling_control );
+    fprintf( stderr, ", power_throttling_state=%08x", req->power_throttling_state );
+    fprintf( stderr, ", io_priority=%08x", req->io_priority );
+    fprintf( stderr, ", page_priority=%08x", req->page_priority );
+}
+
+static void dump_get_thread_extended_info_request( const struct get_thread_extended_info_request *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
+    fprintf( stderr, ", access=%08x", req->access );
+}
+
+static void dump_get_thread_extended_info_reply( const struct get_thread_extended_info_reply *req )
+{
+    fprintf( stderr, " ideal_processor=%08x", req->ideal_processor );
+    fprintf( stderr, ", power_throttling_control=%08x", req->power_throttling_control );
+    fprintf( stderr, ", power_throttling_state=%08x", req->power_throttling_state );
+    fprintf( stderr, ", dynamic_code_policy=%08x", req->dynamic_code_policy );
+    fprintf( stderr, ", io_priority=%08x", req->io_priority );
+    fprintf( stderr, ", page_priority=%08x", req->page_priority );
+    fprintf( stderr, ", break_on_termination=%08x", req->break_on_termination );
+}
+
+static void dump_set_thread_extended_info_request( const struct set_thread_extended_info_request *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
+    fprintf( stderr, ", mask=%08x", req->mask );
+    fprintf( stderr, ", ideal_processor=%08x", req->ideal_processor );
+    fprintf( stderr, ", power_throttling_control=%08x", req->power_throttling_control );
+    fprintf( stderr, ", power_throttling_state=%08x", req->power_throttling_state );
+    fprintf( stderr, ", dynamic_code_policy=%08x", req->dynamic_code_policy );
+    fprintf( stderr, ", io_priority=%08x", req->io_priority );
+    fprintf( stderr, ", page_priority=%08x", req->page_priority );
+    fprintf( stderr, ", break_on_termination=%08x", req->break_on_termination );
+}
+
+static void dump_set_thread_extended_info_reply( const struct set_thread_extended_info_reply *req )
+{
+    fprintf( stderr, " prev_ideal_processor=%08x", req->prev_ideal_processor );
+}
+
+static void dump_alert_thread_request( const struct alert_thread_request *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
+}
+
 typedef void (*dump_func)( const void *req );
 
 static const dump_func req_dumpers[REQ_NB_REQUESTS] =
@@ -3568,6 +3932,7 @@ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
     (dump_func)dump_get_volume_info_request,
     (dump_func)dump_lock_file_request,
     (dump_func)dump_unlock_file_request,
+    (dump_func)dump_check_file_lock_request,
     (dump_func)dump_recv_socket_request,
     (dump_func)dump_send_socket_request,
     (dump_func)dump_socket_get_events_request,
@@ -3603,12 +3968,15 @@ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
     (dump_func)dump_open_key_request,
     (dump_func)dump_delete_key_request,
     (dump_func)dump_flush_key_request,
+    (dump_func)dump_flush_key_done_request,
     (dump_func)dump_enum_key_request,
+    (dump_func)dump_set_key_info_request,
     (dump_func)dump_set_key_value_request,
     (dump_func)dump_get_key_value_request,
     (dump_func)dump_enum_key_value_request,
     (dump_func)dump_delete_key_value_request,
     (dump_func)dump_load_registry_request,
+    (dump_func)dump_restore_registry_request,
     (dump_func)dump_unload_registry_request,
     (dump_func)dump_save_registry_request,
     (dump_func)dump_set_registry_notification_request,
@@ -3616,6 +3984,9 @@ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
     (dump_func)dump_create_timer_request,
     (dump_func)dump_open_timer_request,
     (dump_func)dump_set_timer_request,
+    (dump_func)dump_create_timer2_request,
+    (dump_func)dump_set_timer2_request,
+    (dump_func)dump_cancel_timer2_request,
     (dump_func)dump_cancel_timer_request,
     (dump_func)dump_get_timer_info_request,
     (dump_func)dump_get_thread_context_request,
@@ -3635,6 +4006,7 @@ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
     (dump_func)dump_send_message_request,
     (dump_func)dump_post_quit_message_request,
     (dump_func)dump_send_hardware_message_request,
+    (dump_func)dump_track_mouse_from_pointer_request,
     (dump_func)dump_get_message_request,
     (dump_func)dump_reply_message_request,
     (dump_func)dump_accept_hardware_message_request,
@@ -3655,6 +4027,7 @@ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
     (dump_func)dump_set_irp_result_request,
     (dump_func)dump_create_named_pipe_request,
     (dump_func)dump_set_named_pipe_info_request,
+    (dump_func)dump_set_named_pipe_remote_info_request,
     (dump_func)dump_create_window_request,
     (dump_func)dump_destroy_window_request,
     (dump_func)dump_get_desktop_window_request,
@@ -3702,7 +4075,7 @@ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
     (dump_func)dump_unregister_hotkey_request,
     (dump_func)dump_attach_thread_input_request,
     (dump_func)dump_get_thread_input_request,
-    (dump_func)dump_get_last_input_time_request,
+    (dump_func)dump_set_user_input_time_request,
     (dump_func)dump_get_key_state_request,
     (dump_func)dump_set_key_state_request,
     (dump_func)dump_set_foreground_window_request,
@@ -3755,6 +4128,7 @@ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
     (dump_func)dump_create_directory_request,
     (dump_func)dump_open_directory_request,
     (dump_func)dump_get_directory_entries_request,
+    (dump_func)dump_query_directory_file_request,
     (dump_func)dump_create_symlink_request,
     (dump_func)dump_open_symlink_request,
     (dump_func)dump_query_symlink_request,
@@ -3782,7 +4156,14 @@ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
     (dump_func)dump_remove_completion_request,
     (dump_func)dump_get_thread_completion_request,
     (dump_func)dump_query_completion_request,
+    (dump_func)dump_create_wait_completion_packet_request,
+    (dump_func)dump_associate_wait_completion_packet_request,
+    (dump_func)dump_cancel_wait_completion_packet_request,
+    (dump_func)dump_poll_wait_completion_packets_request,
+    (dump_func)dump_check_alert_tid_request,
     (dump_func)dump_set_completion_info_request,
+    (dump_func)dump_get_fd_info_request,
+    (dump_func)dump_set_fd_mode_request,
     (dump_func)dump_add_fd_completion_request,
     (dump_func)dump_set_fd_completion_mode_request,
     (dump_func)dump_set_fd_disp_info_request,
@@ -3819,6 +4200,18 @@ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
     (dump_func)dump_d3dkmt_object_open_name_request,
     (dump_func)dump_d3dkmt_mutex_acquire_request,
     (dump_func)dump_d3dkmt_mutex_release_request,
+    (dump_func)dump_fsync_free_shm_idx_request,
+    (dump_func)dump_check_vm_access_request,
+    (dump_func)dump_extend_mapping_request,
+    (dump_func)dump_get_token_ext_info_request,
+    (dump_func)dump_set_token_info_request,
+    (dump_func)dump_get_token_audit_policy_request,
+    (dump_func)dump_create_lowbox_token_request,
+    (dump_func)dump_compare_tokens_request,
+    (dump_func)dump_get_process_extended_info_request,
+    (dump_func)dump_get_thread_extended_info_request,
+    (dump_func)dump_set_thread_extended_info_request,
+    (dump_func)dump_alert_thread_request,
 };
 
 static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
@@ -3878,6 +4271,7 @@ static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
     (dump_func)dump_get_volume_info_reply,
     (dump_func)dump_lock_file_reply,
     NULL,
+    NULL,
     (dump_func)dump_recv_socket_reply,
     (dump_func)dump_send_socket_reply,
     (dump_func)dump_socket_get_events_reply,
@@ -3912,20 +4306,26 @@ static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
     (dump_func)dump_create_key_reply,
     (dump_func)dump_open_key_reply,
     NULL,
+    (dump_func)dump_flush_key_reply,
     NULL,
     (dump_func)dump_enum_key_reply,
+    NULL,
     NULL,
     (dump_func)dump_get_key_value_reply,
     (dump_func)dump_enum_key_value_reply,
     NULL,
+    (dump_func)dump_load_registry_reply,
     NULL,
     NULL,
-    NULL,
+    (dump_func)dump_save_registry_reply,
     NULL,
     NULL,
     (dump_func)dump_create_timer_reply,
     (dump_func)dump_open_timer_reply,
     (dump_func)dump_set_timer_reply,
+    (dump_func)dump_create_timer2_reply,
+    NULL,
+    NULL,
     (dump_func)dump_cancel_timer_reply,
     (dump_func)dump_get_timer_info_reply,
     (dump_func)dump_get_thread_context_reply,
@@ -3945,6 +4345,7 @@ static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
     NULL,
     NULL,
     (dump_func)dump_send_hardware_message_reply,
+    (dump_func)dump_track_mouse_from_pointer_reply,
     (dump_func)dump_get_message_reply,
     NULL,
     NULL,
@@ -3964,6 +4365,7 @@ static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
     (dump_func)dump_ioctl_reply,
     NULL,
     (dump_func)dump_create_named_pipe_reply,
+    NULL,
     NULL,
     (dump_func)dump_create_window_reply,
     NULL,
@@ -4012,7 +4414,7 @@ static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
     (dump_func)dump_unregister_hotkey_reply,
     NULL,
     (dump_func)dump_get_thread_input_reply,
-    (dump_func)dump_get_last_input_time_reply,
+    (dump_func)dump_set_user_input_time_reply,
     (dump_func)dump_get_key_state_reply,
     NULL,
     (dump_func)dump_set_foreground_window_reply,
@@ -4065,6 +4467,7 @@ static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
     (dump_func)dump_create_directory_reply,
     (dump_func)dump_open_directory_reply,
     (dump_func)dump_get_directory_entries_reply,
+    (dump_func)dump_query_directory_file_reply,
     (dump_func)dump_create_symlink_reply,
     (dump_func)dump_open_symlink_reply,
     (dump_func)dump_query_symlink_reply,
@@ -4092,6 +4495,13 @@ static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
     (dump_func)dump_remove_completion_reply,
     (dump_func)dump_get_thread_completion_reply,
     (dump_func)dump_query_completion_reply,
+    (dump_func)dump_create_wait_completion_packet_reply,
+    (dump_func)dump_associate_wait_completion_packet_reply,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    (dump_func)dump_get_fd_info_reply,
     NULL,
     NULL,
     NULL,
@@ -4128,6 +4538,18 @@ static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
     (dump_func)dump_d3dkmt_share_objects_reply,
     (dump_func)dump_d3dkmt_object_open_name_reply,
     (dump_func)dump_d3dkmt_mutex_acquire_reply,
+    NULL,
+    NULL,
+    (dump_func)dump_check_vm_access_reply,
+    (dump_func)dump_extend_mapping_reply,
+    (dump_func)dump_get_token_ext_info_reply,
+    NULL,
+    (dump_func)dump_get_token_audit_policy_reply,
+    (dump_func)dump_create_lowbox_token_reply,
+    (dump_func)dump_compare_tokens_reply,
+    (dump_func)dump_get_process_extended_info_reply,
+    (dump_func)dump_get_thread_extended_info_reply,
+    (dump_func)dump_set_thread_extended_info_reply,
     NULL,
 };
 
@@ -4188,6 +4610,7 @@ static const char * const req_names[REQ_NB_REQUESTS] =
     "get_volume_info",
     "lock_file",
     "unlock_file",
+    "check_file_lock",
     "recv_socket",
     "send_socket",
     "socket_get_events",
@@ -4223,12 +4646,15 @@ static const char * const req_names[REQ_NB_REQUESTS] =
     "open_key",
     "delete_key",
     "flush_key",
+    "flush_key_done",
     "enum_key",
+    "set_key_info",
     "set_key_value",
     "get_key_value",
     "enum_key_value",
     "delete_key_value",
     "load_registry",
+    "restore_registry",
     "unload_registry",
     "save_registry",
     "set_registry_notification",
@@ -4236,6 +4662,9 @@ static const char * const req_names[REQ_NB_REQUESTS] =
     "create_timer",
     "open_timer",
     "set_timer",
+    "create_timer2",
+    "set_timer2",
+    "cancel_timer2",
     "cancel_timer",
     "get_timer_info",
     "get_thread_context",
@@ -4255,6 +4684,7 @@ static const char * const req_names[REQ_NB_REQUESTS] =
     "send_message",
     "post_quit_message",
     "send_hardware_message",
+    "track_mouse_from_pointer",
     "get_message",
     "reply_message",
     "accept_hardware_message",
@@ -4275,6 +4705,7 @@ static const char * const req_names[REQ_NB_REQUESTS] =
     "set_irp_result",
     "create_named_pipe",
     "set_named_pipe_info",
+    "set_named_pipe_remote_info",
     "create_window",
     "destroy_window",
     "get_desktop_window",
@@ -4322,7 +4753,7 @@ static const char * const req_names[REQ_NB_REQUESTS] =
     "unregister_hotkey",
     "attach_thread_input",
     "get_thread_input",
-    "get_last_input_time",
+    "set_user_input_time",
     "get_key_state",
     "set_key_state",
     "set_foreground_window",
@@ -4375,6 +4806,7 @@ static const char * const req_names[REQ_NB_REQUESTS] =
     "create_directory",
     "open_directory",
     "get_directory_entries",
+    "query_directory_file",
     "create_symlink",
     "open_symlink",
     "query_symlink",
@@ -4402,7 +4834,14 @@ static const char * const req_names[REQ_NB_REQUESTS] =
     "remove_completion",
     "get_thread_completion",
     "query_completion",
+    "create_wait_completion_packet",
+    "associate_wait_completion_packet",
+    "cancel_wait_completion_packet",
+    "poll_wait_completion_packets",
+    "check_alert_tid",
     "set_completion_info",
+    "get_fd_info",
+    "set_fd_mode",
     "add_fd_completion",
     "set_fd_completion_mode",
     "set_fd_disp_info",
@@ -4439,6 +4878,18 @@ static const char * const req_names[REQ_NB_REQUESTS] =
     "d3dkmt_object_open_name",
     "d3dkmt_mutex_acquire",
     "d3dkmt_mutex_release",
+    "fsync_free_shm_idx",
+    "check_vm_access",
+    "extend_mapping",
+    "get_token_ext_info",
+    "set_token_info",
+    "get_token_audit_policy",
+    "create_lowbox_token",
+    "compare_tokens",
+    "get_process_extended_info",
+    "get_thread_extended_info",
+    "set_thread_extended_info",
+    "alert_thread",
 };
 
 static const struct
@@ -4455,17 +4906,21 @@ static const struct
     { "ALERTED",                     STATUS_ALERTED },
     { "BAD_DEVICE_TYPE",             STATUS_BAD_DEVICE_TYPE },
     { "BAD_IMPERSONATION_LEVEL",     STATUS_BAD_IMPERSONATION_LEVEL },
+    { "BREAKPOINT",                  STATUS_BREAKPOINT },
     { "BUFFER_OVERFLOW",             STATUS_BUFFER_OVERFLOW },
     { "BUFFER_TOO_SMALL",            STATUS_BUFFER_TOO_SMALL },
     { "CANCELLED",                   STATUS_CANCELLED },
     { "CANNOT_DELETE",               STATUS_CANNOT_DELETE },
     { "CANT_OPEN_ANONYMOUS",         STATUS_CANT_OPEN_ANONYMOUS },
+    { "CANT_TERMINATE_SELF",         STATUS_CANT_TERMINATE_SELF },
     { "CHILD_MUST_BE_VOLATILE",      STATUS_CHILD_MUST_BE_VOLATILE },
+    { "CONFLICTING_ADDRESSES",       STATUS_CONFLICTING_ADDRESSES },
     { "CONNECTION_ABORTED",          STATUS_CONNECTION_ABORTED },
     { "CONNECTION_ACTIVE",           STATUS_CONNECTION_ACTIVE },
     { "CONNECTION_REFUSED",          STATUS_CONNECTION_REFUSED },
     { "CONNECTION_RESET",            STATUS_CONNECTION_RESET },
     { "DEBUGGER_INACTIVE",           STATUS_DEBUGGER_INACTIVE },
+    { "DELETE_PENDING",              STATUS_DELETE_PENDING },
     { "DEVICE_BUSY",                 STATUS_DEVICE_BUSY },
     { "DEVICE_NOT_READY",            STATUS_DEVICE_NOT_READY },
     { "DIRECTORY_NOT_EMPTY",         STATUS_DIRECTORY_NOT_EMPTY },
@@ -4483,6 +4938,7 @@ static const struct
     { "ERROR_NO_MORE_USER_HANDLES",  0xc0010000 | ERROR_NO_MORE_USER_HANDLES },
     { "ERROR_WINDOW_OF_OTHER_THREAD", 0xc0010000 | ERROR_WINDOW_OF_OTHER_THREAD },
     { "FILE_DELETED",                STATUS_FILE_DELETED },
+    { "FILE_FORCED_CLOSED",          STATUS_FILE_FORCED_CLOSED },
     { "FILE_INVALID",                STATUS_FILE_INVALID },
     { "FILE_IS_A_DIRECTORY",         STATUS_FILE_IS_A_DIRECTORY },
     { "FILE_LOCK_CONFLICT",          STATUS_FILE_LOCK_CONFLICT },
@@ -4511,27 +4967,39 @@ static const struct
     { "INVALID_IMAGE_PROTECT",       STATUS_INVALID_IMAGE_PROTECT },
     { "INVALID_IMAGE_WIN_16",        STATUS_INVALID_IMAGE_WIN_16 },
     { "INVALID_IMAGE_WIN_64",        STATUS_INVALID_IMAGE_WIN_64 },
+    { "INVALID_INFO_CLASS",          STATUS_INVALID_INFO_CLASS },
+    { "INVALID_LABEL",               STATUS_INVALID_LABEL },
     { "INVALID_LOCK_SEQUENCE",       STATUS_INVALID_LOCK_SEQUENCE },
     { "INVALID_OWNER",               STATUS_INVALID_OWNER },
+    { "INVALID_PACKAGE_SID_LENGTH",  STATUS_INVALID_PACKAGE_SID_LENGTH },
     { "INVALID_PARAMETER",           STATUS_INVALID_PARAMETER },
+    { "INVALID_PARAMETER_1",         STATUS_INVALID_PARAMETER_1 },
     { "INVALID_PARAMETER_2",         STATUS_INVALID_PARAMETER_2 },
+    { "INVALID_PARAMETER_3",         STATUS_INVALID_PARAMETER_3 },
+    { "INVALID_PARAMETER_4",         STATUS_INVALID_PARAMETER_4 },
+    { "INVALID_PARAMETER_5",         STATUS_INVALID_PARAMETER_5 },
+    { "INVALID_PARAMETER_MIX",       STATUS_INVALID_PARAMETER_MIX },
     { "INVALID_PIPE_STATE",          STATUS_INVALID_PIPE_STATE },
+    { "INVALID_PRIMARY_GROUP",       STATUS_INVALID_PRIMARY_GROUP },
     { "INVALID_READ_MODE",           STATUS_INVALID_READ_MODE },
     { "INVALID_SECURITY_DESCR",      STATUS_INVALID_SECURITY_DESCR },
-    { "INVALID_STATE_TRANSITION",    STATUS_INVALID_STATE_TRANSITION },
     { "INVALID_USER_BUFFER",         STATUS_INVALID_USER_BUFFER },
     { "IO_REPARSE_DATA_INVALID",     STATUS_IO_REPARSE_DATA_INVALID },
     { "IO_REPARSE_TAG_INVALID",      STATUS_IO_REPARSE_TAG_INVALID },
+    { "IO_REPARSE_TAG_MISMATCH",     STATUS_IO_REPARSE_TAG_MISMATCH },
     { "IO_TIMEOUT",                  STATUS_IO_TIMEOUT },
     { "KERNEL_APC",                  STATUS_KERNEL_APC },
     { "KEY_DELETED",                 STATUS_KEY_DELETED },
+    { "LOCK_NOT_GRANTED",            STATUS_LOCK_NOT_GRANTED },
     { "MAPPED_FILE_SIZE_ZERO",       STATUS_MAPPED_FILE_SIZE_ZERO },
     { "MORE_ENTRIES",                STATUS_MORE_ENTRIES },
     { "MUTANT_NOT_OWNED",            STATUS_MUTANT_NOT_OWNED },
     { "NAME_TOO_LONG",               STATUS_NAME_TOO_LONG },
     { "NETWORK_BUSY",                STATUS_NETWORK_BUSY },
     { "NETWORK_UNREACHABLE",         STATUS_NETWORK_UNREACHABLE },
+    { "NOTIFY_CLEANUP",              STATUS_NOTIFY_CLEANUP },
     { "NOT_ALL_ASSIGNED",            STATUS_NOT_ALL_ASSIGNED },
+    { "NOT_APPCONTAINER",            STATUS_NOT_APPCONTAINER },
     { "NOT_A_DIRECTORY",             STATUS_NOT_A_DIRECTORY },
     { "NOT_A_REPARSE_POINT",         STATUS_NOT_A_REPARSE_POINT },
     { "NOT_FOUND",                   STATUS_NOT_FOUND },
@@ -4545,8 +5013,10 @@ static const struct
     { "NO_IMPERSONATION_TOKEN",      STATUS_NO_IMPERSONATION_TOKEN },
     { "NO_MEMORY",                   STATUS_NO_MEMORY },
     { "NO_MORE_ENTRIES",             STATUS_NO_MORE_ENTRIES },
+    { "NO_MORE_FILES",               STATUS_NO_MORE_FILES },
     { "NO_SUCH_DEVICE",              STATUS_NO_SUCH_DEVICE },
     { "NO_SUCH_FILE",                STATUS_NO_SUCH_FILE },
+    { "NO_SUCH_LOGON_SESSION",       STATUS_NO_SUCH_LOGON_SESSION },
     { "NO_TOKEN",                    STATUS_NO_TOKEN },
     { "OBJECT_NAME_COLLISION",       STATUS_OBJECT_NAME_COLLISION },
     { "OBJECT_NAME_EXISTS",          STATUS_OBJECT_NAME_EXISTS },
@@ -4566,6 +5036,7 @@ static const struct
     { "PIPE_EMPTY",                  STATUS_PIPE_EMPTY },
     { "PIPE_LISTENING",              STATUS_PIPE_LISTENING },
     { "PIPE_NOT_AVAILABLE",          STATUS_PIPE_NOT_AVAILABLE },
+    { "PORT_ALREADY_SET",            STATUS_PORT_ALREADY_SET },
     { "PORT_NOT_SET",                STATUS_PORT_NOT_SET },
     { "PREDEFINED_HANDLE",           STATUS_PREDEFINED_HANDLE },
     { "PRIVILEGE_NOT_HELD",          STATUS_PRIVILEGE_NOT_HELD },
@@ -4573,14 +5044,17 @@ static const struct
     { "PROCESS_IS_TERMINATING",      STATUS_PROCESS_IS_TERMINATING },
     { "PROCESS_NOT_IN_JOB",          STATUS_PROCESS_NOT_IN_JOB },
     { "REPARSE_POINT_NOT_RESOLVED",  STATUS_REPARSE_POINT_NOT_RESOLVED },
+    { "SECTION_NOT_EXTENDED",        STATUS_SECTION_NOT_EXTENDED },
     { "SECTION_TOO_BIG",             STATUS_SECTION_TOO_BIG },
     { "SEMAPHORE_LIMIT_EXCEEDED",    STATUS_SEMAPHORE_LIMIT_EXCEEDED },
     { "SHARING_VIOLATION",           STATUS_SHARING_VIOLATION },
     { "SHUTDOWN_IN_PROGRESS",        STATUS_SHUTDOWN_IN_PROGRESS },
+    { "SINGLE_STEP",                 STATUS_SINGLE_STEP },
     { "SUSPEND_COUNT_EXCEEDED",      STATUS_SUSPEND_COUNT_EXCEEDED },
     { "THREAD_IS_TERMINATING",       STATUS_THREAD_IS_TERMINATING },
     { "THREAD_WAS_SUSPENDED",        STATUS_THREAD_WAS_SUSPENDED },
     { "TIMEOUT",                     STATUS_TIMEOUT },
+    { "TOKEN_ALREADY_IN_USE",        STATUS_TOKEN_ALREADY_IN_USE },
     { "TOO_MANY_OPENED_FILES",       STATUS_TOO_MANY_OPENED_FILES },
     { "UNSUCCESSFUL",                STATUS_UNSUCCESSFUL },
     { "USER_APC",                    STATUS_USER_APC },
@@ -4628,5 +5102,7 @@ static const struct
     { "WSAETOOMANYREFS",             0xc0010000 | WSAETOOMANYREFS },
     { "WSAEUSERS",                   0xc0010000 | WSAEUSERS },
     { "WSAEWOULDBLOCK",              0xc0010000 | WSAEWOULDBLOCK },
+    { "WX86_BREAKPOINT",             STATUS_WX86_BREAKPOINT },
+    { "WX86_SINGLE_STEP",            STATUS_WX86_SINGLE_STEP },
     { NULL, 0 }
 };

@@ -27,6 +27,7 @@
 #include "excpt.h"
 #include "winreg.h"
 #include "ntsecapi.h"
+#include "sddl.h"
 #include "evntprov.h"
 #include "ddk/csq.h"
 #include "wine/server.h"
@@ -149,6 +150,16 @@ struct object_header
 static void free_kernel_object( void *obj )
 {
     struct object_header *header = (struct object_header *)obj - 1;
+
+    if (header->type == IoDeviceObjectType)
+    {
+        DEVICE_OBJECT *device = obj;
+        if (device->SecurityDescriptor)
+        {
+            LocalFree( device->SecurityDescriptor );
+            device->SecurityDescriptor = NULL;
+        }
+    }
     HeapFree( GetProcessHeap(), 0, header );
 }
 
@@ -217,6 +228,22 @@ void WINAPI ObDereferenceObject( void *obj )
     }
 
     LeaveCriticalSection( &obref_cs );
+}
+
+/***********************************************************************
+ *           ObDereferenceObjectDeferDelete   (NTOSKRNL.EXE.@)
+ */
+void WINAPI ObDereferenceObjectDeferDelete( void *obj )
+{
+    ObDereferenceObject( obj );
+}
+
+/***********************************************************************
+ *           ObDereferenceObjectDeferDeleteWithTag   (NTOSKRNL.EXE.@)
+ */
+void WINAPI ObDereferenceObjectDeferDeleteWithTag( void *obj, ULONG tag )
+{
+    ObDereferenceObject( obj );
 }
 
 void ObReferenceObject( void *obj )
@@ -345,6 +372,78 @@ NTSTATUS kernel_object_from_handle( HANDLE handle, POBJECT_TYPE type, void **ret
 }
 
 /***********************************************************************
+ *           ObReferenceObjectByHandleWithTag    (NTOSKRNL.EXE.@)
+ */
+NTSTATUS WINAPI ObReferenceObjectByHandleWithTag( HANDLE handle, ACCESS_MASK access,
+                                                  POBJECT_TYPE type,
+                                                  KPROCESSOR_MODE mode, ULONG tag,
+                                                  void **ptr,
+                                                  POBJECT_HANDLE_INFORMATION info )
+{
+    OBJECT_BASIC_INFORMATION basic;
+    NTSTATUS status;
+    void *obj = NULL;
+
+    TRACE( "%p %lx %p %d %s %p %p\n", handle, access, type, mode, debugstr_fourcc(tag), ptr, info );
+
+    if (!ptr) return STATUS_INVALID_PARAMETER;
+    *ptr = NULL;
+
+    if (handle == NtCurrentProcess() || handle == NtCurrentThread())
+    {
+        POBJECT_TYPE pseudo_type = (handle == NtCurrentProcess()) ? PsProcessType : PsThreadType;
+        if (type && type != pseudo_type) return STATUS_OBJECT_TYPE_MISMATCH;
+        obj = (handle == NtCurrentProcess()) ? (void *)IoGetCurrentProcess() : (void *)KeGetCurrentThread();
+        ObReferenceObject( obj );
+        *ptr = obj;
+        if (info)
+        {
+            info->HandleAttributes = 0;
+            info->GrantedAccess = (handle == NtCurrentProcess()) ? PROCESS_ALL_ACCESS : THREAD_ALL_ACCESS;
+        }
+        return STATUS_SUCCESS;
+    }
+
+    if (mode == UserMode && ((ULONG_PTR)handle & 0x80000000))
+        return STATUS_INVALID_HANDLE;
+
+    status = NtQueryObject( handle, ObjectBasicInformation, &basic, sizeof(basic), NULL );
+    if (status) return status;
+
+    if (mode == UserMode && (basic.Attributes & OBJ_KERNEL_HANDLE))
+        return STATUS_INVALID_HANDLE;
+
+    status = kernel_object_from_handle( handle, type, &obj );
+    if (status) return status;
+
+    if (mode == UserMode && access)
+    {
+        ACCESS_MASK mapped = access;
+        if (mapped & (GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL))
+        {
+            union
+            {
+                OBJECT_TYPE_INFORMATION type_info;
+                char buf[256];
+            } u;
+            if (!NtQueryObject( handle, ObjectTypeInformation, &u, sizeof(u), NULL ))
+                RtlMapGenericMask( &mapped, &u.type_info.GenericMapping );
+        }
+        if (mapped & ~basic.GrantedAccess)
+            return STATUS_ACCESS_DENIED;
+    }
+
+    ObReferenceObject( obj );
+    *ptr = obj;
+    if (info)
+    {
+        info->HandleAttributes = basic.Attributes;
+        info->GrantedAccess = basic.GrantedAccess;
+    }
+    return STATUS_SUCCESS;
+}
+
+/***********************************************************************
  *           ObReferenceObjectByHandle    (NTOSKRNL.EXE.@)
  */
 NTSTATUS WINAPI ObReferenceObjectByHandle( HANDLE handle, ACCESS_MASK access,
@@ -352,19 +451,7 @@ NTSTATUS WINAPI ObReferenceObjectByHandle( HANDLE handle, ACCESS_MASK access,
                                            KPROCESSOR_MODE mode, void **ptr,
                                            POBJECT_HANDLE_INFORMATION info )
 {
-    NTSTATUS status;
-
-    TRACE( "%p %lx %p %d %p %p\n", handle, access, type, mode, ptr, info );
-
-    if (mode != KernelMode)
-    {
-        FIXME("UserMode access not implemented\n");
-        return STATUS_NOT_IMPLEMENTED;
-    }
-
-    status = kernel_object_from_handle( handle, type, ptr );
-    if (!status) ObReferenceObject( *ptr );
-    return status;
+    return ObReferenceObjectByHandleWithTag( handle, access, type, mode, 0x746c6644 /* 'Dflt' */, ptr, info );
 }
 
 /***********************************************************************
@@ -477,6 +564,10 @@ static NTSTATUS WINAPI dispatch_irp_completion( DEVICE_OBJECT *device, IRP *irp,
 
     EnterCriticalSection( &irp_completion_cs );
 
+    if ((irp->Flags & IRP_CREATE_OPERATION) && !NT_SUCCESS(irp->IoStatus.Status) &&
+        irp->Tail.Overlay.OriginalFileObject && irp->Tail.Overlay.OriginalFileObject->DeviceObject)
+        InterlockedDecrement( &irp->Tail.Overlay.OriginalFileObject->DeviceObject->ReferenceCount );
+
     irp_data->complete = TRUE;
     if (!irp_data->async)
     {
@@ -531,11 +622,9 @@ static NTSTATUS dispatch_irp( DEVICE_OBJECT *device, IRP *irp, struct dispatch_c
 
     KeQueryTickCount( &count );  /* update the global KeTickCount */
 
-    device->CurrentIrp = irp;
     KeEnterCriticalRegion();
     status = IoCallDriver( device, irp );
     KeLeaveCriticalRegion();
-    device->CurrentIrp = NULL;
 
     if (status != STATUS_PENDING && !irp_data->complete)
         ERR( "dispatch routine returned %#lx but didn't complete the IRP\n", status );
@@ -560,10 +649,15 @@ static NTSTATUS dispatch_create( struct dispatch_context *context )
     file->Type = 5;  /* MSDN */
     file->Size = sizeof(*file);
     file->DeviceObject = device;
+    InterlockedIncrement( &device->ReferenceCount );
 
     device = IoGetAttachedDevice( device );
 
-    if (!(irp = IoAllocateIrp( device->StackSize, FALSE ))) return STATUS_NO_MEMORY;
+    if (!(irp = IoAllocateIrp( device->StackSize, FALSE )))
+    {
+        InterlockedDecrement( &file->DeviceObject->ReferenceCount );
+        return STATUS_NO_MEMORY;
+    }
 
     irpsp = IoGetNextIrpStackLocation( irp );
     irpsp->MajorFunction = IRP_MJ_CREATE;
@@ -596,6 +690,7 @@ static NTSTATUS dispatch_close( struct dispatch_context *context )
 
     if (!file) return STATUS_INVALID_HANDLE;
 
+    InterlockedDecrement( &file->DeviceObject->ReferenceCount );
     device = IoGetAttachedDevice( file->DeviceObject );
 
     TRACE( "device %p file %p\n", device, file );
@@ -1061,6 +1156,14 @@ done:
     return status;
 }
 
+struct driver_client_extension
+{
+    struct list entry;
+    void *client_id;
+};
+
+static const SIZE_T driver_client_ext_hdr_size = (sizeof(struct driver_client_extension) + 15) & ~(SIZE_T)15;
+
 /***********************************************************************
  *           IoAllocateDriverObjectExtension  (NTOSKRNL.EXE.@)
  */
@@ -1069,9 +1172,40 @@ NTSTATUS WINAPI IoAllocateDriverObjectExtension( PDRIVER_OBJECT DriverObject,
                                                  ULONG DriverObjectExtensionSize,
                                                  PVOID *DriverObjectExtension )
 {
-    FIXME( "stub: %p, %p, %lu, %p\n", DriverObject, ClientIdentificationAddress,
-            DriverObjectExtensionSize, DriverObjectExtension );
-    return STATUS_NOT_IMPLEMENTED;
+    struct wine_driver *driver;
+    struct driver_client_extension *ext, *cur;
+
+    TRACE( "%p, %p, %lu, %p\n", DriverObject, ClientIdentificationAddress,
+           DriverObjectExtensionSize, DriverObjectExtension );
+
+    if (!DriverObjectExtension) return STATUS_INVALID_PARAMETER;
+    *DriverObjectExtension = NULL;
+
+    if (!DriverObject) return STATUS_INVALID_PARAMETER;
+    if (DriverObjectExtensionSize > 0xffffffef) return STATUS_INSUFFICIENT_RESOURCES;
+
+    if (!(ext = HeapAlloc( ntoskrnl_heap, HEAP_ZERO_MEMORY,
+                           driver_client_ext_hdr_size + DriverObjectExtensionSize )))
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    driver = CONTAINING_RECORD( DriverObject, struct wine_driver, driver_obj );
+
+    EnterCriticalSection( &drivers_cs );
+    LIST_FOR_EACH_ENTRY( cur, &driver->client_extensions, struct driver_client_extension, entry )
+    {
+        if (cur->client_id == ClientIdentificationAddress)
+        {
+            LeaveCriticalSection( &drivers_cs );
+            HeapFree( ntoskrnl_heap, 0, ext );
+            return STATUS_OBJECT_NAME_COLLISION;
+        }
+    }
+    ext->client_id = ClientIdentificationAddress;
+    list_add_tail( &driver->client_extensions, &ext->entry );
+    LeaveCriticalSection( &drivers_cs );
+
+    *DriverObjectExtension = (char *)ext + driver_client_ext_hdr_size;
+    return STATUS_SUCCESS;
 }
 
 
@@ -1081,8 +1215,27 @@ NTSTATUS WINAPI IoAllocateDriverObjectExtension( PDRIVER_OBJECT DriverObject,
 PVOID WINAPI IoGetDriverObjectExtension( PDRIVER_OBJECT DriverObject,
                                          PVOID ClientIdentificationAddress )
 {
-    FIXME( "stub: %p, %p\n", DriverObject, ClientIdentificationAddress );
-    return NULL;
+    struct wine_driver *driver;
+    struct driver_client_extension *cur;
+    void *ret = NULL;
+
+    TRACE( "%p, %p\n", DriverObject, ClientIdentificationAddress );
+
+    if (!DriverObject) return NULL;
+    driver = CONTAINING_RECORD( DriverObject, struct wine_driver, driver_obj );
+
+    EnterCriticalSection( &drivers_cs );
+    LIST_FOR_EACH_ENTRY( cur, &driver->client_extensions, struct driver_client_extension, entry )
+    {
+        if (cur->client_id == ClientIdentificationAddress)
+        {
+            ret = (char *)cur + driver_client_ext_hdr_size;
+            break;
+        }
+    }
+    LeaveCriticalSection( &drivers_cs );
+
+    return ret;
 }
 
 
@@ -1338,6 +1491,8 @@ PDEVICE_OBJECT WINAPI IoAttachDeviceToDeviceStack( DEVICE_OBJECT *source,
     TRACE( "%p, %p\n", source, target );
     target = IoGetAttachedDevice( target );
     target->AttachedDevice = source;
+    target->Spare1++;
+    if (source->DeviceObjectExtension) source->DeviceObjectExtension->AttachedTo = target;
     source->StackSize = target->StackSize + 1;
     return target;
 }
@@ -1514,6 +1669,13 @@ static NTSTATUS WINAPI unhandled_irp( DEVICE_OBJECT *device, IRP *irp )
 static void free_driver_object( void *obj )
 {
     struct wine_driver *driver = obj;
+    struct driver_client_extension *ext, *next;
+
+    LIST_FOR_EACH_ENTRY_SAFE( ext, next, &driver->client_extensions, struct driver_client_extension, entry )
+    {
+        list_remove( &ext->entry );
+        HeapFree( ntoskrnl_heap, 0, ext );
+    }
     RtlFreeUnicodeString( &driver->driver_obj.DriverName );
     RtlFreeUnicodeString( &driver->driver_obj.DriverExtension->ServiceKeyName );
     free_kernel_object( driver );
@@ -1559,6 +1721,7 @@ NTSTATUS WINAPI IoCreateDriver( UNICODE_STRING *name, PDRIVER_INITIALIZE init )
     for (i = 0; i <= IRP_MJ_MAXIMUM_FUNCTION; i++)
         driver->driver_obj.MajorFunction[i] = unhandled_irp;
     list_init( &driver->root_pnp_devices );
+    list_init( &driver->client_extensions );
 
     EnterCriticalSection( &drivers_cs );
     if (wine_rb_put( &wine_drivers, &driver->driver_obj.DriverName, &driver->entry ))
@@ -1570,6 +1733,12 @@ NTSTATUS WINAPI IoCreateDriver( UNICODE_STRING *name, PDRIVER_INITIALIZE init )
     {
         IoDeleteDriver( &driver->driver_obj );
         return status;
+    }
+
+    {
+        DEVICE_OBJECT *dev;
+        for (dev = driver->driver_obj.DeviceObject; dev; dev = dev->NextDevice)
+            dev->Flags &= ~DO_DEVICE_INITIALIZING;
     }
 
     for (i = 0; i <= IRP_MJ_MAXIMUM_FUNCTION; i++)
@@ -1615,11 +1784,41 @@ NTSTATUS WINAPI IoCreateDeviceSecure( DRIVER_OBJECT *driver, ULONG ext_size,
                                       PCUNICODE_STRING sddl, LPCGUID guid,
                                       DEVICE_OBJECT **ret_device )
 {
-    FIXME( "(%p, %lu, %s, %lu, %lx, %u, %s, %s, %p): semi-stub\n",
+    PSECURITY_DESCRIPTOR sd = NULL;
+    NTSTATUS status;
+
+    TRACE( "(%p, %lu, %s, %lu, %lx, %u, %s, %s, %p)\n",
            driver, ext_size, debugstr_us(name), type, characteristics, exclusive,
            debugstr_us(sddl), wine_dbgstr_guid(guid), ret_device );
 
-    return IoCreateDevice( driver, ext_size, name, type, characteristics, exclusive, ret_device );
+    if ((!name || !name->Length) && !(characteristics & FILE_AUTOGENERATED_DEVICE_NAME))
+        return STATUS_INVALID_PARAMETER;
+
+    if (sddl && sddl->Length)
+    {
+        WCHAR *sddl_str;
+        if (!sddl->Buffer || (sddl->Length & 1))
+            return STATUS_INVALID_PARAMETER;
+        sddl_str = HeapAlloc( GetProcessHeap(), 0, sddl->Length + sizeof(WCHAR) );
+        if (!sddl_str) return STATUS_INSUFFICIENT_RESOURCES;
+        memcpy( sddl_str, sddl->Buffer, sddl->Length );
+        sddl_str[sddl->Length / sizeof(WCHAR)] = 0;
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW( sddl_str, SDDL_REVISION_1, &sd, NULL ))
+        {
+            HeapFree( GetProcessHeap(), 0, sddl_str );
+            return STATUS_INVALID_PARAMETER;
+        }
+        HeapFree( GetProcessHeap(), 0, sddl_str );
+    }
+
+    characteristics |= FILE_DEVICE_SECURE_OPEN;
+    status = IoCreateDevice( driver, ext_size, name, type, characteristics, exclusive, ret_device );
+    if (!status && sd)
+        (*ret_device)->SecurityDescriptor = sd;
+    else if (sd)
+        LocalFree( sd );
+
+    return status;
 }
 
 /***********************************************************************
@@ -1645,8 +1844,16 @@ NTSTATUS WINAPI IoCreateDevice( DRIVER_OBJECT *driver, ULONG ext_size,
         return STATUS_NO_MEMORY;
     device = &wine_device->device_obj;
 
+    device->Type            = IO_TYPE_DEVICE;
+    device->Size            = sizeof(DEVICE_OBJECT);
     device->DriverObject    = driver;
-    device->DeviceExtension = wine_device + 1;
+    device->Flags           = DO_DEVICE_INITIALIZING;
+    if ((name && name->Length) || (characteristics & FILE_AUTOGENERATED_DEVICE_NAME))
+        device->Flags |= DO_DEVICE_HAS_NAME;
+    if (exclusive)
+        device->Flags |= DO_EXCLUSIVE;
+    device->Characteristics = characteristics;
+    device->DeviceExtension = ext_size ? (wine_device + 1) : NULL;
     device->DeviceType      = type;
     device->StackSize       = 1;
 
@@ -2211,34 +2418,187 @@ __ASM_FASTCALL_FUNC(RtlUlonglongByteSwap, 8,
 
 #endif  /* __i386__ */
 
+struct large_pool_entry
+{
+    struct wine_rb_entry entry;
+    void *ptr;
+    SIZE_T size;
+};
+
+static int large_pool_rb_compare( const void *key, const struct wine_rb_entry *entry )
+{
+    const struct large_pool_entry *p = WINE_RB_ENTRY_VALUE( entry, const struct large_pool_entry, entry );
+    ULONG_PTR k = (ULONG_PTR)key;
+    ULONG_PTR v = (ULONG_PTR)p->ptr;
+    if (k < v) return -1;
+    if (k > v) return 1;
+    return 0;
+}
+
+static struct wine_rb_tree large_pool_tree = { large_pool_rb_compare };
+DECLARE_CRITICAL_SECTION(large_pool_cs);
+
+static void *ex_allocate_pool_internal( POOL_FLAGS flags, SIZE_T size, ULONG tag )
+{
+    void *ret;
+
+    if (size >= 4096 || (flags & POOL_FLAG_CACHE_ALIGNED))
+    {
+        SIZE_T alloc_size = size ? size : 1;
+        DWORD protect = (flags & POOL_FLAG_NON_PAGED_EXECUTE) ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
+        struct large_pool_entry *entry;
+
+        ret = VirtualAlloc( NULL, alloc_size, MEM_COMMIT | MEM_RESERVE, protect );
+        if (ret)
+        {
+            if (!(entry = HeapAlloc( ntoskrnl_heap, 0, sizeof(*entry) )))
+            {
+                VirtualFree( ret, 0, MEM_RELEASE );
+                ret = NULL;
+            }
+            else
+            {
+                entry->ptr = ret;
+                entry->size = alloc_size;
+                EnterCriticalSection( &large_pool_cs );
+                wine_rb_put( &large_pool_tree, ret, &entry->entry );
+                LeaveCriticalSection( &large_pool_cs );
+            }
+        }
+    }
+    else
+    {
+        DWORD heap_flags = (flags & POOL_FLAG_UNINITIALIZED) ? 0 : HEAP_ZERO_MEMORY;
+        ret = HeapAlloc( ntoskrnl_heap, heap_flags, size );
+    }
+
+    if (!ret && (flags & POOL_FLAG_RAISE_ON_FAILURE))
+        RtlRaiseStatus( STATUS_INSUFFICIENT_RESOURCES );
+
+    return ret;
+}
+
+static BOOL ex_validate_pool2_args( POOL_FLAGS flags, ULONG tag )
+{
+    POOL_FLAGS pool_type;
+
+    if (!tag) return FALSE;
+    if (flags & ~(POOL_FLAGS)0x000007ef) return FALSE;
+    pool_type = flags & (POOL_FLAG_NON_PAGED | POOL_FLAG_NON_PAGED_EXECUTE | POOL_FLAG_PAGED);
+    if (!pool_type || (pool_type & (pool_type - 1))) return FALSE;
+    return TRUE;
+}
+
 /***********************************************************************
  *           ExAllocatePool2   (NTOSKRNL.EXE.@)
  */
 void * WINAPI ExAllocatePool2( POOL_FLAGS flags, SIZE_T size, ULONG tag )
 {
-    /* FIXME: handle page alignment constraints */
-    void *ret = HeapAlloc( ntoskrnl_heap, 0, size );
+    void *ret;
+
+    if (!ex_validate_pool2_args( flags, tag ))
+    {
+        WARN( "invalid args (0x%I64x, %Iu, %s)\n", flags, size, debugstr_fourcc(tag) );
+        if (flags & POOL_FLAG_RAISE_ON_FAILURE)
+            RtlRaiseStatus( STATUS_INVALID_PARAMETER );
+        return NULL;
+    }
+
+    ret = ex_allocate_pool_internal( flags, size, tag );
     TRACE( "(0x%I64x, %Iu, %s) -> %p\n", flags, size, debugstr_fourcc(tag), ret );
+    return ret;
+}
+
+/***********************************************************************
+ *           ExAllocatePool3   (NTOSKRNL.EXE.@)
+ */
+void * WINAPI ExAllocatePool3( POOL_FLAGS flags, SIZE_T size, ULONG tag,
+                               PCPOOL_EXTENDED_PARAMETER params, ULONG count )
+{
+    ULONG i, max_node = 0;
+    void *ret;
+
+    if (!ex_validate_pool2_args( flags, tag ) || (count && !params))
+    {
+        WARN( "invalid args (0x%I64x, %Iu, %s, %p, %lu)\n", flags, size, debugstr_fourcc(tag), params, count );
+        if (flags & POOL_FLAG_RAISE_ON_FAILURE)
+            RtlRaiseStatus( STATUS_INVALID_PARAMETER );
+        return NULL;
+    }
+
+    for (i = 0; i < count; i++)
+    {
+        BOOL valid = TRUE;
+
+        if (params[i].Reserved)
+            valid = FALSE;
+        else
+        {
+            switch (params[i].Type)
+            {
+            case PoolExtendedParameterPriority:
+                if ((params[i].Priority & ~0x30) || params[i].Priority == 0x30)
+                    valid = FALSE;
+                else if ((flags & POOL_FLAG_REQUIRED_START) && !params[i].Optional)
+                    valid = FALSE;
+                break;
+            case PoolExtendedParameterSecurePool:
+                if (flags != POOL_FLAG_NON_PAGED || count != 1 || !params[i].Reserved3)
+                    valid = FALSE;
+                break;
+            case PoolExtendedParameterNumaNode:
+                GetNumaHighestNodeNumber( &max_node );
+                if (!(flags & POOL_FLAG_NON_PAGED) || (params[i].PreferredNode & ~0x80000000u) > max_node)
+                    valid = FALSE;
+                break;
+            default:
+                if (!params[i].Optional)
+                    valid = FALSE;
+                break;
+            }
+        }
+
+        if (!valid)
+        {
+            WARN( "invalid extended parameter %lu (type %u, optional %u)\n",
+                  i, (unsigned int)params[i].Type, (unsigned int)params[i].Optional );
+            if (flags & POOL_FLAG_RAISE_ON_FAILURE)
+                RtlRaiseStatus( STATUS_INVALID_PARAMETER );
+            return NULL;
+        }
+    }
+
+    ret = ex_allocate_pool_internal( flags, size, tag );
+    TRACE( "(0x%I64x, %Iu, %s, %p, %lu) -> %p\n", flags, size, debugstr_fourcc(tag), params, count, ret );
     return ret;
 }
 
 static POOL_FLAGS pool_type_to_flags( POOL_TYPE type )
 {
+    POOL_FLAGS flags;
     switch (type & 7)
     {
     case NonPagedPool:
     case NonPagedPoolMustSucceed:
-        return POOL_FLAG_NON_PAGED;
+        flags = POOL_FLAG_NON_PAGED;
+        break;
     case PagedPool:
-        return POOL_FLAG_PAGED;
+        flags = POOL_FLAG_PAGED;
+        break;
     case NonPagedPoolCacheAligned:
     case NonPagedPoolCacheAlignedMustS:
-        return POOL_FLAG_NON_PAGED|POOL_FLAG_CACHE_ALIGNED;
+        flags = POOL_FLAG_NON_PAGED | POOL_FLAG_CACHE_ALIGNED;
+        break;
     case PagedPoolCacheAligned:
-        return POOL_FLAG_PAGED|POOL_FLAG_CACHE_ALIGNED;
+        flags = POOL_FLAG_PAGED | POOL_FLAG_CACHE_ALIGNED;
+        break;
     default:
-        return 0;
+        flags = POOL_FLAG_NON_PAGED;
+        break;
     }
+    if (!(type & POOL_ZERO_ALLOCATION))
+        flags |= POOL_FLAG_UNINITIALIZED;
+    return flags;
 }
 
 /***********************************************************************
@@ -2250,7 +2610,7 @@ PVOID WINAPI ExAllocatePool( POOL_TYPE type, SIZE_T size )
     if (type & POOL_RAISE_IF_ALLOCATION_FAILURE)
         flags |= POOL_FLAG_RAISE_ON_FAILURE;
 
-    return ExAllocatePool2( flags, size, 0 );
+    return ex_allocate_pool_internal( flags, size, 0 );
 }
 
 /***********************************************************************
@@ -2262,7 +2622,7 @@ PVOID WINAPI ExAllocatePoolWithQuota( POOL_TYPE type, SIZE_T size )
     if (!(type & POOL_QUOTA_FAIL_INSTEAD_OF_RAISE))
         flags |= POOL_FLAG_RAISE_ON_FAILURE;
 
-    return ExAllocatePool2( flags, size, 0 );
+    return ex_allocate_pool_internal( flags, size, 0 );
 }
 
 /***********************************************************************
@@ -2274,7 +2634,20 @@ PVOID WINAPI ExAllocatePoolWithTag( POOL_TYPE type, SIZE_T size, ULONG tag )
     if (type & POOL_RAISE_IF_ALLOCATION_FAILURE)
         flags |= POOL_FLAG_RAISE_ON_FAILURE;
 
-    return ExAllocatePool2( flags, size, tag );
+    return ex_allocate_pool_internal( flags, size, tag );
+}
+
+/***********************************************************************
+ *           ExAllocatePoolWithTagPriority   (NTOSKRNL.EXE.@)
+ */
+PVOID WINAPI ExAllocatePoolWithTagPriority( POOL_TYPE type, SIZE_T size, ULONG tag, EX_POOL_PRIORITY priority )
+{
+    POOL_FLAGS flags = pool_type_to_flags( type );
+    if (type & POOL_RAISE_IF_ALLOCATION_FAILURE)
+        flags |= POOL_FLAG_RAISE_ON_FAILURE;
+
+    /* FIXME: handle priority */
+    return ex_allocate_pool_internal( flags, size, tag );
 }
 
 /***********************************************************************
@@ -2336,7 +2709,24 @@ void WINAPI ExFreePool( void *ptr )
  */
 void WINAPI ExFreePoolWithTag( void *ptr, ULONG tag )
 {
+    struct wine_rb_entry *rb_entry;
+
     TRACE( "%p\n", ptr );
+    if (!ptr) return;
+
+    EnterCriticalSection( &large_pool_cs );
+    rb_entry = wine_rb_get( &large_pool_tree, ptr );
+    if (rb_entry)
+    {
+        struct large_pool_entry *entry = WINE_RB_ENTRY_VALUE( rb_entry, struct large_pool_entry, entry );
+        wine_rb_remove( &large_pool_tree, rb_entry );
+        LeaveCriticalSection( &large_pool_cs );
+        VirtualFree( ptr, 0, MEM_RELEASE );
+        HeapFree( ntoskrnl_heap, 0, entry );
+        return;
+    }
+    LeaveCriticalSection( &large_pool_cs );
+
     HeapFree( ntoskrnl_heap, 0, ptr );
 }
 
@@ -2461,8 +2851,211 @@ NTSTATUS WINAPI FsRtlGetFileSize( PFILE_OBJECT file_obj, PLARGE_INTEGER file_siz
 BOOLEAN WINAPI FsRtlIsNameInExpression(PUNICODE_STRING expression, PUNICODE_STRING name,
                                        BOOLEAN ignore, PWCH upcase)
 {
-    FIXME("stub: %p %p %d %p\n", expression, name, ignore, upcase);
-    return FALSE;
+    unsigned char stack_buf[2][256];
+    unsigned char *cur, *nxt, *heap_buf = NULL;
+    size_t expr_len, name_len, e, n;
+    const WCHAR *expr_str, *name_str;
+    int last_dot = -1;
+    BOOLEAN matched;
+
+    TRACE( "%s, %s, %d, %p\n", debugstr_us(expression), debugstr_us(name), ignore, upcase );
+
+    if (!expression || !name) return FALSE;
+    if ((expression->Length & 1) || (name->Length & 1)) return FALSE;
+
+    expr_len = expression->Length / sizeof(WCHAR);
+    name_len = name->Length / sizeof(WCHAR);
+    expr_str = expression->Buffer;
+    name_str = name->Buffer;
+
+    if ((expr_len && !expr_str) || (name_len && !name_str)) return FALSE;
+
+    if (!expr_len) return name_len == 0;
+    if (expr_len == 1 && expr_str[0] == '*') return TRUE;
+
+    for (n = 0; n < name_len; n++)
+        if (name_str[n] == '.') last_dot = (int)n;
+
+    if (expr_len + 1 <= sizeof(stack_buf[0]))
+    {
+        cur = stack_buf[0];
+        nxt = stack_buf[1];
+    }
+    else
+    {
+        if (!(heap_buf = HeapAlloc( GetProcessHeap(), 0, (expr_len + 1) * 2 )))
+            return FALSE;
+        cur = heap_buf;
+        nxt = heap_buf + expr_len + 1;
+    }
+
+    memset( cur, 0, expr_len + 1 );
+    cur[0] = 1;
+
+    for (n = 0; n <= name_len; n++)
+    {
+        for (e = 0; e < expr_len; e++)
+        {
+            WCHAR ec;
+            if (!cur[e]) continue;
+            ec = expr_str[e];
+            if (ec == '*' || ec == '<')
+                cur[e + 1] = 1;
+            else if (ec == '>' && (n == name_len || name_str[n] == '.'))
+                cur[e + 1] = 1;
+            else if (ec == '"' && n == name_len)
+                cur[e + 1] = 1;
+        }
+
+        if (n == name_len) break;
+
+        {
+            WCHAR nc = name_str[n];
+            WCHAR uc = ignore ? (upcase ? upcase[nc] : RtlUpcaseUnicodeChar( nc )) : nc;
+            unsigned char *tmp;
+
+            memset( nxt, 0, expr_len + 1 );
+            for (e = 0; e < expr_len; e++)
+            {
+                WCHAR ec;
+                if (!cur[e]) continue;
+                ec = expr_str[e];
+                if (ec == '*')
+                    nxt[e] = 1;
+                else if (ec == '<')
+                {
+                    if (nc != '.' || (int)n < last_dot)
+                        nxt[e] = 1;
+                }
+                else if (ec == '?')
+                    nxt[e + 1] = 1;
+                else if (ec == '>')
+                {
+                    if (nc != '.')
+                        nxt[e + 1] = 1;
+                }
+                else if (ec == '"')
+                {
+                    if (nc == '.')
+                        nxt[e + 1] = 1;
+                }
+                else if (ec == uc)
+                    nxt[e + 1] = 1;
+            }
+            tmp = cur;
+            cur = nxt;
+            nxt = tmp;
+        }
+    }
+
+    matched = cur[expr_len] != 0;
+    HeapFree( GetProcessHeap(), 0, heap_buf );
+    return matched;
+}
+
+/***********************************************************************
+*           FsRtlIsDbcsInExpression   (NTOSKRNL.EXE.@)
+*/
+BOOLEAN WINAPI FsRtlIsDbcsInExpression( PANSI_STRING expression, PANSI_STRING name )
+{
+    unsigned char stack_buf[2][256];
+    unsigned char *cur, *nxt, *heap_buf = NULL;
+    size_t expr_len, name_len, e, n;
+    const unsigned char *expr_str, *name_str;
+    int last_dot = -1;
+    BOOLEAN matched;
+
+    TRACE( "%p, %p\n", expression, name );
+
+    if (!expression || !name) return FALSE;
+
+    expr_len = expression->Length;
+    name_len = name->Length;
+    expr_str = (const unsigned char *)expression->Buffer;
+    name_str = (const unsigned char *)name->Buffer;
+
+    if ((expr_len && !expr_str) || (name_len && !name_str)) return FALSE;
+
+    if (!expr_len) return name_len == 0;
+    if (expr_len == 1 && expr_str[0] == '*') return TRUE;
+
+    for (n = 0; n < name_len; n++)
+        if (name_str[n] == '.') last_dot = (int)n;
+
+    if (expr_len + 1 <= sizeof(stack_buf[0]))
+    {
+        cur = stack_buf[0];
+        nxt = stack_buf[1];
+    }
+    else
+    {
+        if (!(heap_buf = HeapAlloc( GetProcessHeap(), 0, (expr_len + 1) * 2 )))
+            return FALSE;
+        cur = heap_buf;
+        nxt = heap_buf + expr_len + 1;
+    }
+
+    memset( cur, 0, expr_len + 1 );
+    cur[0] = 1;
+
+    for (n = 0; n <= name_len; n++)
+    {
+        for (e = 0; e < expr_len; e++)
+        {
+            unsigned char ec;
+            if (!cur[e]) continue;
+            ec = expr_str[e];
+            if (ec == '*' || ec == '<')
+                cur[e + 1] = 1;
+            else if (ec == '>' && (n == name_len || name_str[n] == '.'))
+                cur[e + 1] = 1;
+            else if (ec == '"' && n == name_len)
+                cur[e + 1] = 1;
+        }
+
+        if (n == name_len) break;
+
+        {
+            unsigned char nc = name_str[n];
+            unsigned char *tmp;
+
+            memset( nxt, 0, expr_len + 1 );
+            for (e = 0; e < expr_len; e++)
+            {
+                unsigned char ec;
+                if (!cur[e]) continue;
+                ec = expr_str[e];
+                if (ec == '*')
+                    nxt[e] = 1;
+                else if (ec == '<')
+                {
+                    if (nc != '.' || (int)n < last_dot)
+                        nxt[e] = 1;
+                }
+                else if (ec == '?')
+                    nxt[e + 1] = 1;
+                else if (ec == '>')
+                {
+                    if (nc != '.')
+                        nxt[e + 1] = 1;
+                }
+                else if (ec == '"')
+                {
+                    if (nc == '.')
+                        nxt[e + 1] = 1;
+                }
+                else if (ec == nc)
+                    nxt[e + 1] = 1;
+            }
+            tmp = cur;
+            cur = nxt;
+            nxt = tmp;
+        }
+    }
+
+    matched = cur[expr_len] != 0;
+    HeapFree( GetProcessHeap(), 0, heap_buf );
+    return matched;
 }
 
 /***********************************************************************
@@ -2544,18 +3137,50 @@ PEPROCESS WINAPI IoGetCurrentProcess(void)
  */
 NTSTATUS WINAPI PsLookupProcessByProcessId( HANDLE processid, PEPROCESS *process )
 {
+    OBJECT_ATTRIBUTES attr;
+    CLIENT_ID cid;
     NTSTATUS status;
     HANDLE handle;
 
     TRACE( "(%p %p)\n", processid, process );
 
-    if (!(handle = OpenProcess( PROCESS_ALL_ACCESS, FALSE, HandleToUlong(processid) )))
-        return STATUS_INVALID_PARAMETER;
+    if (!process) return STATUS_INVALID_PARAMETER;
+    *process = NULL;
+    if (!processid) return STATUS_INVALID_CID;
 
-    status = ObReferenceObjectByHandle( handle, PROCESS_ALL_ACCESS, PsProcessType, KernelMode, (void**)process, NULL );
+    cid.UniqueProcess = processid;
+    cid.UniqueThread = 0;
+    InitializeObjectAttributes( &attr, NULL, 0, NULL, NULL );
+    status = NtOpenProcess( &handle, PROCESS_ALL_ACCESS, &attr, &cid );
+    if (status)
+        return (status == STATUS_INVALID_PARAMETER) ? STATUS_INVALID_CID : status;
+
+    status = ObReferenceObjectByHandle( handle, PROCESS_ALL_ACCESS, PsProcessType, KernelMode, (void **)process, NULL );
 
     NtClose( handle );
     return status;
+}
+
+/*********************************************************************
+ *           PsGetProcessExitStatus    (NTOSKRNL.EXE.@)
+ */
+NTSTATUS WINAPI PsGetProcessExitStatus( PEPROCESS process )
+{
+    PROCESS_BASIC_INFORMATION info;
+    NTSTATUS status;
+    HANDLE handle;
+
+    TRACE( "%p\n", process );
+
+    if (!process) return STATUS_INVALID_PARAMETER;
+    if ((status = ObOpenObjectByPointer( process, OBJ_KERNEL_HANDLE, NULL, PROCESS_QUERY_LIMITED_INFORMATION,
+                                         PsProcessType, KernelMode, &handle )))
+        return status;
+
+    memset( &info, 0, sizeof(info) );
+    status = NtQueryInformationProcess( handle, ProcessBasicInformation, &info, sizeof(info), NULL );
+    NtClose( handle );
+    return status ? status : info.ExitStatus;
 }
 
 /*********************************************************************
@@ -2708,6 +3333,28 @@ HANDLE WINAPI PsGetThreadId(PETHREAD thread)
 }
 
 /*********************************************************************
+ *           PsGetThreadExitStatus    (NTOSKRNL.EXE.@)
+ */
+NTSTATUS WINAPI PsGetThreadExitStatus( PETHREAD thread )
+{
+    THREAD_BASIC_INFORMATION info;
+    NTSTATUS status;
+    HANDLE handle;
+
+    TRACE( "%p\n", thread );
+
+    if (!thread) return STATUS_INVALID_PARAMETER;
+    if ((status = ObOpenObjectByPointer( thread, OBJ_KERNEL_HANDLE, NULL, THREAD_QUERY_LIMITED_INFORMATION,
+                                         PsThreadType, KernelMode, &handle )))
+        return status;
+
+    memset( &info, 0, sizeof(info) );
+    status = NtQueryInformationThread( handle, ThreadBasicInformation, &info, sizeof(info), NULL );
+    NtClose( handle );
+    return status ? status : info.ExitStatus;
+}
+
+/*********************************************************************
  *           PsGetThreadProcessId    (NTOSKRNL.@)
  */
 HANDLE WINAPI PsGetThreadProcessId( PETHREAD thread )
@@ -2755,8 +3402,23 @@ LONG WINAPI KeInsertQueue(PRKQUEUE Queue, PLIST_ENTRY Entry)
  */
 BOOLEAN WINAPI KeInsertQueueDpc(PRKDPC Dpc, PVOID SystemArgument1, PVOID SystemArgument2)
 {
-    FIXME( "stub: (%p %p %p)\n", Dpc, SystemArgument1, SystemArgument2 );
+    TRACE( "(%p %p %p)\n", Dpc, SystemArgument1, SystemArgument2 );
+    if (!Dpc) return FALSE;
+    if (InterlockedCompareExchangePointer( &Dpc->DpcData, (void *)1, NULL ))
+        return FALSE;
+    Dpc->SystemArgument1 = SystemArgument1;
+    Dpc->SystemArgument2 = SystemArgument2;
     return TRUE;
+}
+
+/***********************************************************************
+ *           KeRemoveQueueDpc   (NTOSKRNL.EXE.@)
+ */
+BOOLEAN WINAPI KeRemoveQueueDpc( PRKDPC Dpc )
+{
+    TRACE( "(%p)\n", Dpc );
+    if (!Dpc) return FALSE;
+    return InterlockedExchangePointer( &Dpc->DpcData, NULL ) != NULL;
 }
 
 /**********************************************************************
@@ -2796,15 +3458,66 @@ ULONG WINAPI KeQueryActiveProcessorCount(PKAFFINITY active_processors)
 /**********************************************************************
  *           KeQueryInterruptTime   (NTOSKRNL.EXE.@)
  *
- * Return the interrupt time count
- *
+ * Return the interrupt time count in 100-nanosecond intervals.
  */
 ULONGLONG WINAPI KeQueryInterruptTime( void )
 {
-    LARGE_INTEGER totaltime;
+    ULONGLONG time = 0;
 
-    KeQueryTickCount(&totaltime);
-    return totaltime.QuadPart;
+    RtlQueryUnbiasedInterruptTime( &time );
+    return time;
+}
+
+/**********************************************************************
+ *           KeQueryInterruptTimePrecise   (NTOSKRNL.EXE.@)
+ */
+ULONG64 WINAPI KeQueryInterruptTimePrecise( PULONG64 qpc_timestamp )
+{
+    LARGE_INTEGER qpc;
+    ULONGLONG time = 0;
+
+    NtQueryPerformanceCounter( &qpc, NULL );
+    RtlQueryUnbiasedInterruptTime( &time );
+    if (qpc_timestamp) *qpc_timestamp = qpc.QuadPart;
+    return time;
+}
+
+/**********************************************************************
+ *           KeQueryUnbiasedInterruptTime   (NTOSKRNL.EXE.@)
+ */
+ULONGLONG WINAPI KeQueryUnbiasedInterruptTime( void )
+{
+    ULONGLONG time = 0;
+
+    RtlQueryUnbiasedInterruptTime( &time );
+    return time;
+}
+
+/**********************************************************************
+ *           KeQueryUnbiasedInterruptTimePrecise   (NTOSKRNL.EXE.@)
+ */
+ULONG64 WINAPI KeQueryUnbiasedInterruptTimePrecise( PULONG64 qpc_timestamp )
+{
+    LARGE_INTEGER qpc;
+    ULONGLONG time = 0;
+
+    NtQueryPerformanceCounter( &qpc, NULL );
+    RtlQueryUnbiasedInterruptTime( &time );
+    if (qpc_timestamp) *qpc_timestamp = qpc.QuadPart;
+    return time;
+}
+
+/**********************************************************************
+ *           KeQueryPerformanceCounter   (NTOSKRNL.EXE.@)
+ */
+ULONGLONG WINAPI NTOSKRNL_KeQueryPerformanceCounter( LARGE_INTEGER *frequency )
+{
+    LARGE_INTEGER counter;
+
+    TRACE( "(%p)\n", frequency );
+
+    NtQueryPerformanceCounter( &counter, frequency );
+    return counter.QuadPart;
 }
 
 /***********************************************************************
@@ -2821,6 +3534,14 @@ KPRIORITY WINAPI KeQueryPriorityThread( PKTHREAD Thread )
  *           KeQuerySystemTime   (NTOSKRNL.EXE.@)
  */
 void WINAPI KeQuerySystemTime( LARGE_INTEGER *time )
+{
+    NtQuerySystemTime( time );
+}
+
+/***********************************************************************
+ *           KeQuerySystemTimePrecise   (NTOSKRNL.EXE.@)
+ */
+void WINAPI KeQuerySystemTimePrecise( LARGE_INTEGER *time )
 {
     NtQuerySystemTime( time );
 }
@@ -3010,14 +3731,87 @@ PVOID WINAPI MmAllocateContiguousMemorySpecifyCache( SIZE_T size,
 }
 
 /***********************************************************************
+ *           MmAllocatePagesForMdlEx   (NTOSKRNL.EXE.@)
+ */
+PMDL WINAPI MmAllocatePagesForMdlEx( PHYSICAL_ADDRESS lowaddress, PHYSICAL_ADDRESS highaddress,
+                                     PHYSICAL_ADDRESS skipbytes, SIZE_T size,
+                                     MEMORY_CACHING_TYPE cache_type, ULONG flags )
+{
+    SIZE_T alloc_size, page_count, i;
+    void *pages = NULL;
+    PFN_NUMBER *pfn;
+    MDL *mdl;
+
+    TRACE( "%s %s %s %Iu %u %#lx\n", wine_dbgstr_longlong(lowaddress.QuadPart),
+           wine_dbgstr_longlong(highaddress.QuadPart), wine_dbgstr_longlong(skipbytes.QuadPart),
+           size, cache_type, flags );
+
+    if (flags & ~0xff) return NULL;
+    if (lowaddress.QuadPart < 0 || highaddress.QuadPart < 0 || lowaddress.QuadPart > highaddress.QuadPart)
+        return NULL;
+    if (skipbytes.QuadPart < 0 || (skipbytes.QuadPart & 0xfff))
+        return NULL;
+
+    alloc_size = (size + 0xfff) & ~(SIZE_T)0xfff;
+    if (size && alloc_size < size) return NULL;
+    if ((ULONG)alloc_size != alloc_size) return NULL;
+
+    page_count = alloc_size >> 12;
+    if (page_count > (MAXSHORT - sizeof(MDL)) / sizeof(PFN_NUMBER))
+        return NULL;
+    if (alloc_size)
+    {
+        pages = VirtualAlloc( NULL, alloc_size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE );
+        if (!pages) return NULL;
+    }
+
+    mdl = ExAllocatePoolWithTag( (POOL_TYPE)(NonPagedPool | POOL_ZERO_ALLOCATION),
+                                 sizeof(MDL) + page_count * sizeof(PFN_NUMBER), 0x6c646d4d /* 'Mmdl' */ );
+    if (!mdl)
+    {
+        if (pages) VirtualFree( pages, 0, MEM_RELEASE );
+        return NULL;
+    }
+
+    mdl->Next = NULL;
+    mdl->Size = (CSHORT)(sizeof(MDL) + page_count * sizeof(PFN_NUMBER));
+    mdl->MdlFlags = MDL_PAGES_LOCKED;
+    mdl->Process = NULL;
+    mdl->MappedSystemVa = NULL;
+    mdl->StartVa = pages;
+    mdl->ByteCount = (ULONG)alloc_size;
+    mdl->ByteOffset = 0;
+
+    pfn = (PFN_NUMBER *)(mdl + 1);
+    for (i = 0; i < page_count; i++)
+        pfn[i] = (PFN_NUMBER)(((ULONG_PTR)pages >> 12) + i);
+
+    return mdl;
+}
+
+/***********************************************************************
  *           MmAllocatePagesForMdl   (NTOSKRNL.EXE.@)
  */
-PMDL WINAPI MmAllocatePagesForMdl(PHYSICAL_ADDRESS lowaddress, PHYSICAL_ADDRESS highaddress,
-                                  PHYSICAL_ADDRESS skipbytes, SIZE_T size)
+PMDL WINAPI MmAllocatePagesForMdl( PHYSICAL_ADDRESS lowaddress, PHYSICAL_ADDRESS highaddress,
+                                   PHYSICAL_ADDRESS skipbytes, SIZE_T size )
 {
-    FIXME("%s %s %s %Iu: stub\n", wine_dbgstr_longlong(lowaddress.QuadPart), wine_dbgstr_longlong(highaddress.QuadPart),
-                                  wine_dbgstr_longlong(skipbytes.QuadPart), size);
-    return NULL;
+    return MmAllocatePagesForMdlEx( lowaddress, highaddress, skipbytes, size, MmCached, 0 );
+}
+
+/***********************************************************************
+ *           MmFreePagesFromMdl   (NTOSKRNL.EXE.@)
+ */
+void WINAPI MmFreePagesFromMdl( PMDL mdl )
+{
+    TRACE( "%p\n", mdl );
+    if (!mdl) return;
+    if (mdl->StartVa)
+    {
+        VirtualFree( mdl->StartVa, 0, MEM_RELEASE );
+        mdl->StartVa = NULL;
+        mdl->MappedSystemVa = NULL;
+        mdl->MdlFlags &= ~(MDL_PAGES_LOCKED | MDL_MAPPED_TO_SYSTEM_VA);
+    }
 }
 
 /***********************************************************************
@@ -3310,15 +4104,28 @@ NTSTATUS WINAPI ObOpenObjectByName(POBJECT_ATTRIBUTES attr, POBJECT_TYPE type,
 
 
 /***********************************************************************
+ *           ObReferenceObjectByPointerWithTag   (NTOSKRNL.EXE.@)
+ */
+NTSTATUS WINAPI ObReferenceObjectByPointerWithTag( void *obj, ACCESS_MASK access,
+                                                   POBJECT_TYPE type,
+                                                   KPROCESSOR_MODE mode, ULONG tag )
+{
+    TRACE( "(%p, %lx, %p, %d, %s)\n", obj, access, type, mode, debugstr_fourcc(tag) );
+
+    if (!obj) return STATUS_INVALID_PARAMETER;
+    if (type && ObGetObjectType( obj ) != type) return STATUS_OBJECT_TYPE_MISMATCH;
+    ObReferenceObject( obj );
+    return STATUS_SUCCESS;
+}
+
+/***********************************************************************
  *           ObReferenceObjectByPointer   (NTOSKRNL.EXE.@)
  */
-NTSTATUS WINAPI ObReferenceObjectByPointer(void *obj, ACCESS_MASK access,
-                                           POBJECT_TYPE type,
-                                           KPROCESSOR_MODE mode)
+NTSTATUS WINAPI ObReferenceObjectByPointer( void *obj, ACCESS_MASK access,
+                                            POBJECT_TYPE type,
+                                            KPROCESSOR_MODE mode )
 {
-    FIXME("(%p, %lx, %p, %d): stub\n", obj, access, type, mode);
-
-    return STATUS_NOT_IMPLEMENTED;
+    return ObReferenceObjectByPointerWithTag( obj, access, type, mode, 0x746c6644 /* 'Dflt' */ );
 }
 
 
@@ -3682,15 +4489,43 @@ MM_SYSTEMSIZE WINAPI MmQuerySystemSize(void)
 }
 
 /***********************************************************************
+ *           RtlGetVersion   (NTOSKRNL.EXE.@)
+ */
+NTSTATUS WINAPI NTOSKRNL_RtlGetVersion( RTL_OSVERSIONINFOEXW *info )
+{
+    if (!info) return STATUS_INVALID_PARAMETER;
+
+    if (info->dwOSVersionInfoSize == 0x124)
+    {
+        RTL_OSVERSIONINFOEXW tmp;
+        memset( &tmp, 0, sizeof(tmp) );
+        tmp.dwOSVersionInfoSize = sizeof(tmp);
+        RtlGetVersion( &tmp );
+        memcpy( info, &tmp, sizeof(tmp) );
+        info->dwOSVersionInfoSize = 0x124;
+        *(ULONG *)((char *)info + 0x11c) = tmp.wSuiteMask & 0x1ffff;
+        *(ULONG *)((char *)info + 0x120) = 0;
+        return STATUS_SUCCESS;
+    }
+
+    RtlGetVersion( info );
+    return STATUS_SUCCESS;
+}
+
+/***********************************************************************
  *           KeInitializeDpc   (NTOSKRNL.EXE.@)
  */
 void WINAPI KeInitializeDpc(KDPC *dpc, PKDEFERRED_ROUTINE deferred_routine, void *deferred_context)
 {
-    FIXME("dpc %p, deferred_routine %p, deferred_context %p semi-stub.\n",
-            dpc, deferred_routine, deferred_context);
+    TRACE("dpc %p, deferred_routine %p, deferred_context %p.\n",
+          dpc, deferred_routine, deferred_context);
 
+    dpc->Type            = 0x13; /* DpcObject */
+    dpc->Importance      = MediumImportance;
+    dpc->Number          = 0;
     dpc->DeferredRoutine = deferred_routine;
     dpc->DeferredContext = deferred_context;
+    dpc->DpcData         = NULL;
 }
 
 /***********************************************************************
@@ -3698,7 +4533,8 @@ void WINAPI KeInitializeDpc(KDPC *dpc, PKDEFERRED_ROUTINE deferred_routine, void
  */
 VOID WINAPI KeSetImportanceDpc(PRKDPC dpc, KDPC_IMPORTANCE importance)
 {
-    FIXME("%p, %d stub\n", dpc, importance);
+    TRACE("%p, %d\n", dpc, importance);
+    if (dpc) dpc->Importance = importance;
 }
 
 /***********************************************************************
@@ -4366,6 +5202,12 @@ static NTSTATUS WINAPI init_driver( DRIVER_OBJECT *driver_object, UNICODE_STRING
                    driver_object->DriverInit, driver_object, wine_dbgstr_w(keyname->Buffer) );
 
     status = driver_object->DriverInit( driver_object, keyname );
+    if (!status)
+    {
+        DEVICE_OBJECT *dev;
+        for (dev = driver_object->DeviceObject; dev; dev = dev->NextDevice)
+            dev->Flags &= ~DO_DEVICE_INITIALIZING;
+    }
 
     TRACE_(relay)( "\1Ret  driver init %p (obj=%p,str=%s) retval=%08lx\n",
                    driver_object->DriverInit, driver_object, wine_dbgstr_w(keyname->Buffer), status );
@@ -4663,6 +5505,73 @@ PVOID WINAPI PsGetProcessWow64Process(PEPROCESS process)
     return NULL;
 }
 
+static BOOL is_kernel_address( PEPROCESS process, const void *addr, SIZE_T size )
+{
+    ULONG_PTR max_user = (sizeof(void *) == 8) ? (ULONG_PTR)0x7ffffffeffffULL : (ULONG_PTR)0x7ffeffffUL;
+    ULONG_PTR start = (ULONG_PTR)addr;
+    ULONG_PTR end = start + size;
+    ULONG_PTR stack_low = 0, stack_high = 0;
+    struct wine_driver *driver;
+    struct large_pool_entry *pool;
+    PROCESS_HEAP_ENTRY heap_entry;
+
+    if (end < start) return FALSE;
+    if (process == PsInitialSystemProcess) return TRUE;
+    if (start >= max_user || end > max_user) return TRUE;
+
+    /* Never attribute a remote process's user VA to winedevice.exe's stack/drivers/pool */
+    if (process != PsGetCurrentProcess()) return FALSE;
+
+    IoGetStackLimits( &stack_low, &stack_high );
+    if (start >= stack_low && end <= stack_high) return TRUE;
+
+    EnterCriticalSection( &drivers_cs );
+    WINE_RB_FOR_EACH_ENTRY( driver, &wine_drivers, struct wine_driver, entry )
+    {
+        ULONG_PTR base = (ULONG_PTR)driver->driver_obj.DriverStart;
+        if (base && start >= base && end <= base + driver->driver_obj.DriverSize)
+        {
+            LeaveCriticalSection( &drivers_cs );
+            return TRUE;
+        }
+    }
+    LeaveCriticalSection( &drivers_cs );
+
+    EnterCriticalSection( &large_pool_cs );
+    WINE_RB_FOR_EACH_ENTRY( pool, &large_pool_tree, struct large_pool_entry, entry )
+    {
+        ULONG_PTR pstart = (ULONG_PTR)pool->ptr;
+        if (start >= pstart && end <= pstart + pool->size)
+        {
+            LeaveCriticalSection( &large_pool_cs );
+            return TRUE;
+        }
+    }
+    LeaveCriticalSection( &large_pool_cs );
+
+    if (HeapLock( ntoskrnl_heap ))
+    {
+        BOOL in_heap = FALSE;
+        heap_entry.lpData = NULL;
+        while (HeapWalk( ntoskrnl_heap, &heap_entry ))
+        {
+            if (heap_entry.wFlags & PROCESS_HEAP_ENTRY_BUSY)
+            {
+                ULONG_PTR hstart = (ULONG_PTR)heap_entry.lpData;
+                if (start >= hstart && end <= hstart + heap_entry.cbData)
+                {
+                    in_heap = TRUE;
+                    break;
+                }
+            }
+        }
+        HeapUnlock( ntoskrnl_heap );
+        if (in_heap) return TRUE;
+    }
+
+    return FALSE;
+}
+
 /*********************************************************************
  *           MmCopyVirtualMemory    (NTOSKRNL.@)
  */
@@ -4670,11 +5579,72 @@ NTSTATUS WINAPI MmCopyVirtualMemory(PEPROCESS fromprocess, void *fromaddress, PE
                                     void *toaddress, SIZE_T bufsize, KPROCESSOR_MODE mode,
                                     SIZE_T *copied)
 {
-    FIXME("fromprocess %p, fromaddress %p, toprocess %p, toaddress %p, bufsize %Iu, mode %d, copied %p stub.\n",
-            fromprocess, fromaddress, toprocess, toaddress, bufsize, mode, copied);
+    BOOL from_kernel, to_kernel;
+    HANDLE from_handle = NULL, to_handle = NULL;
+    SIZE_T bytes_read = 0, bytes_written = 0;
+    NTSTATUS status = STATUS_SUCCESS, read_status, write_status;
+    void *tmp = NULL;
+
+    TRACE("fromprocess %p, fromaddress %p, toprocess %p, toaddress %p, bufsize %Iu, mode %d, copied %p.\n",
+          fromprocess, fromaddress, toprocess, toaddress, bufsize, mode, copied);
 
     *copied = 0;
-    return STATUS_NOT_IMPLEMENTED;
+    if (!fromprocess || !toprocess) return STATUS_INVALID_PARAMETER;
+    if (!bufsize) return STATUS_SUCCESS;
+
+    if ((ULONG_PTR)fromaddress + bufsize < (ULONG_PTR)fromaddress ||
+        (ULONG_PTR)toaddress + bufsize < (ULONG_PTR)toaddress)
+        return STATUS_ACCESS_VIOLATION;
+
+    from_kernel = is_kernel_address( fromprocess, fromaddress, bufsize );
+    to_kernel   = is_kernel_address( toprocess, toaddress, bufsize );
+
+    if (mode == UserMode)
+    {
+        ULONG_PTR max_user = (sizeof(void *) == 8) ? (ULONG_PTR)0x7ffffffeffffULL : (ULONG_PTR)0x7ffeffffUL;
+        if (from_kernel || to_kernel ||
+            (ULONG_PTR)fromaddress >= max_user || (ULONG_PTR)fromaddress + bufsize > max_user ||
+            (ULONG_PTR)toaddress >= max_user || (ULONG_PTR)toaddress + bufsize > max_user)
+            return STATUS_ACCESS_VIOLATION;
+    }
+
+    if (!(tmp = HeapAlloc( GetProcessHeap(), 0, bufsize )))
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    if (from_kernel)
+        from_handle = GetCurrentProcess();
+    else if ((status = ObOpenObjectByPointer( fromprocess, OBJ_KERNEL_HANDLE, NULL, PROCESS_VM_READ,
+                                              PsProcessType, KernelMode, &from_handle )))
+        goto done;
+
+    read_status = NtReadVirtualMemory( from_handle, fromaddress, tmp, bufsize, &bytes_read );
+    if (!NT_SUCCESS(read_status) && !bytes_read)
+    {
+        status = read_status;
+        goto done;
+    }
+
+    if (to_kernel)
+        to_handle = GetCurrentProcess();
+    else if ((status = ObOpenObjectByPointer( toprocess, OBJ_KERNEL_HANDLE, NULL,
+                                              PROCESS_VM_WRITE | PROCESS_VM_OPERATION,
+                                              PsProcessType, KernelMode, &to_handle )))
+        goto done;
+
+    write_status = NtWriteVirtualMemory( to_handle, toaddress, tmp, bytes_read, &bytes_written );
+    *copied = bytes_written;
+    if (!NT_SUCCESS(write_status))
+        status = write_status;
+    else if (bytes_written < bufsize || read_status == STATUS_PARTIAL_COPY)
+        status = STATUS_PARTIAL_COPY;
+    else
+        status = STATUS_SUCCESS;
+
+done:
+    if (from_handle && !from_kernel) NtClose( from_handle );
+    if (to_handle && !to_kernel) NtClose( to_handle );
+    HeapFree( GetProcessHeap(), 0, tmp );
+    return status;
 }
 
 /*********************************************************************

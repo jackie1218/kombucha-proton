@@ -27,9 +27,6 @@
 #include "winnt.h"
 #include "winternl.h"
 #include "wow64_private.h"
-#include "wine/debug.h"
-
-WINE_DEFAULT_DEBUG_CHANNEL(wow);
 
 
 /**********************************************************************
@@ -47,13 +44,17 @@ NTSTATUS WINAPI wow64_NtCreateKey( UINT *args )
 
     struct object_attr64 attr;
     UNICODE_STRING class;
-    HANDLE handle = 0;
+    HANDLE handle = (HANDLE)(LONG_PTR)-1;
     NTSTATUS status;
 
-    *handle_ptr = 0;
-    status = NtCreateKey( &handle, access, objattr_32to64( &attr, attr32 ), index,
+    if (handle_ptr)
+    {
+        volatile ULONG tmp = *handle_ptr;
+        *handle_ptr = tmp;
+    }
+    status = NtCreateKey( handle_ptr ? &handle : NULL, access, objattr_32to64( &attr, attr32 ), index,
                           unicode_str_32to64( &class, class32 ), options, dispos );
-    put_handle( handle_ptr, handle );
+    if (handle_ptr && handle != (HANDLE)(LONG_PTR)-1) put_handle( handle_ptr, handle );
     return status;
 }
 
@@ -181,6 +182,20 @@ NTSTATUS WINAPI wow64_NtLoadKey2( UINT *args )
     return NtLoadKey2( objattr_32to64( &attr, attr32 ), objattr_32to64( &file, file32 ), flags );
 }
 
+static inline IO_STATUS_BLOCK *iosb_32to64_probe( IO_STATUS_BLOCK *io, IO_STATUS_BLOCK32 *io32 )
+{
+    volatile ULONG *p;
+
+    if (!io32) return NULL;
+    p = (volatile ULONG *)&io32->Status;
+    *p = *p;
+    p = (volatile ULONG *)&io32->Information;
+    *p = *p;
+    io->Pointer = io32;
+    return io;
+}
+
+
 /**********************************************************************
  *           wow64_NtLoadKeyEx
  */
@@ -192,15 +207,18 @@ NTSTATUS WINAPI wow64_NtLoadKeyEx( UINT *args )
     HANDLE trustkey = get_handle( &args );
     HANDLE event = get_handle( &args );
     ACCESS_MASK desired_access = get_ulong( &args );
-    HANDLE *rootkey = get_ptr( &args );
+    ULONG *rootkey32 = get_ptr( &args );
     IO_STATUS_BLOCK32 *io32 = get_ptr( &args );
 
     struct object_attr64 attr, file;
+    HANDLE rootkey = 0;
     IO_STATUS_BLOCK io;
     NTSTATUS status;
 
     status = NtLoadKeyEx( objattr_32to64( &attr, attr32 ), objattr_32to64( &file, file32 ), flags,
-                        trustkey, event, desired_access, rootkey, iosb_32to64( &io, io32 ) );
+                          trustkey, event, desired_access, rootkey32 ? &rootkey : NULL,
+                          iosb_32to64_probe( &io, io32 ) );
+    if (NT_SUCCESS(status) && rootkey32) put_handle( rootkey32, rootkey );
     put_iosb( io32, &io );
     return status;
 }
@@ -226,7 +244,7 @@ NTSTATUS WINAPI wow64_NtNotifyChangeKey( UINT *args )
     NTSTATUS status;
 
     status = NtNotifyChangeKey( handle, event, apc_32to64( apc ), apc_param_32to64( apc, apc_param ),
-                                iosb_32to64( &io, io32 ), filter, subtree, buffer, len, async );
+                                iosb_32to64_probe( &io, io32 ), filter, subtree, buffer, len, async );
     put_iosb( io32, &io );
     return status;
 }
@@ -256,7 +274,7 @@ NTSTATUS WINAPI wow64_NtNotifyChangeMultipleKeys( UINT *args )
 
     status = NtNotifyChangeMultipleKeys( handle, count, objattr_32to64( &attr, attr32 ), event,
                                          apc_32to64( apc ), apc_param_32to64( apc, apc_param ),
-                                         iosb_32to64( &io, io32 ), filter, subtree, buffer, len, async );
+                                         iosb_32to64_probe( &io, io32 ), filter, subtree, buffer, len, async );
     put_iosb( io32, &io );
     return status;
 }
@@ -272,12 +290,16 @@ NTSTATUS WINAPI wow64_NtOpenKey( UINT *args )
     OBJECT_ATTRIBUTES32 *attr32 = get_ptr( &args );
 
     struct object_attr64 attr;
-    HANDLE handle = 0;
+    HANDLE handle = (HANDLE)(LONG_PTR)-1;
     NTSTATUS status;
 
-    *handle_ptr = 0;
-    status = NtOpenKey( &handle, access, objattr_32to64( &attr, attr32 ));
-    put_handle( handle_ptr, handle );
+    if (handle_ptr)
+    {
+        volatile ULONG tmp = *handle_ptr;
+        *handle_ptr = tmp;
+    }
+    status = NtOpenKey( handle_ptr ? &handle : NULL, access, objattr_32to64( &attr, attr32 ));
+    if (handle_ptr && handle != (HANDLE)(LONG_PTR)-1) put_handle( handle_ptr, handle );
     return status;
 }
 
@@ -293,12 +315,17 @@ NTSTATUS WINAPI wow64_NtOpenKeyEx( UINT *args )
     ULONG options = get_ulong( &args );
 
     struct object_attr64 attr;
-    HANDLE handle = 0;
+    HANDLE handle = (HANDLE)(LONG_PTR)-1;
     NTSTATUS status;
 
-    *handle_ptr = 0;
-    status = NtOpenKeyEx( &handle, access, objattr_32to64( &attr, attr32 ), options );
-    put_handle( handle_ptr, handle );
+    if (options & ~0x1c) return STATUS_INVALID_PARAMETER_4;
+    if (handle_ptr)
+    {
+        volatile ULONG tmp = *handle_ptr;
+        *handle_ptr = tmp;
+    }
+    status = NtOpenKeyEx( handle_ptr ? &handle : NULL, access, objattr_32to64( &attr, attr32 ), options );
+    if (handle_ptr && handle != (HANDLE)(LONG_PTR)-1) put_handle( handle_ptr, handle );
     return status;
 }
 
@@ -364,17 +391,60 @@ NTSTATUS WINAPI wow64_NtQueryKey( UINT *args )
 /**********************************************************************
  *           wow64_NtQueryMultipleValueKey
  */
+typedef struct _KEY_MULTIPLE_VALUE_INFORMATION32
+{
+    ULONG ValueName;
+    ULONG DataLength;
+    ULONG DataOffset;
+    ULONG Type;
+} KEY_MULTIPLE_VALUE_INFORMATION32;
+
 NTSTATUS WINAPI wow64_NtQueryMultipleValueKey( UINT *args )
 {
     HANDLE handle = get_handle( &args );
-    KEY_MULTIPLE_VALUE_INFORMATION *info = get_ptr( &args );
+    KEY_MULTIPLE_VALUE_INFORMATION32 *info32 = get_ptr( &args );
     ULONG count = get_ulong( &args );
     void *ptr = get_ptr( &args );
-    ULONG len = get_ulong( &args );
+    ULONG *len = get_ptr( &args );
     ULONG *retlen = get_ptr( &args );
 
-    FIXME( "%p %p %lu %p %lu %p: stub\n", handle, info, count, ptr, len, retlen );
-    return STATUS_SUCCESS;
+    KEY_MULTIPLE_VALUE_INFORMATION *info = NULL;
+    UNICODE_STRING *names = NULL;
+    NTSTATUS status;
+    ULONG i;
+
+    if (count > 0x10000) return STATUS_INVALID_PARAMETER;
+    if (count)
+    {
+        if (!info32) return STATUS_ACCESS_VIOLATION;
+        for (i = 0; i < count; i++)
+        {
+            volatile ULONG tmp = info32[i].DataLength;
+            info32[i].DataLength = tmp;
+        }
+        if (!(info = Wow64AllocateTemp( count * sizeof(*info) ))) return STATUS_NO_MEMORY;
+        if (!(names = Wow64AllocateTemp( count * sizeof(*names) ))) return STATUS_NO_MEMORY;
+        for (i = 0; i < count; i++)
+        {
+            UNICODE_STRING32 *str32 = UlongToPtr( info32[i].ValueName );
+            info[i].ValueName  = unicode_str_32to64( &names[i], str32 );
+            info[i].DataLength = info32[i].DataLength;
+            info[i].DataOffset = info32[i].DataOffset;
+            info[i].Type       = info32[i].Type;
+        }
+    }
+
+    status = NtQueryMultipleValueKey( handle, info, count, ptr, len, retlen );
+    if (!status || status == STATUS_BUFFER_OVERFLOW)
+    {
+        for (i = 0; i < count; i++)
+        {
+            info32[i].DataLength = info[i].DataLength;
+            info32[i].DataOffset = info[i].DataOffset;
+            info32[i].Type       = info[i].Type;
+        }
+    }
+    return status;
 }
 
 

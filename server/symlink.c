@@ -207,9 +207,10 @@ DECL_HANDLER(create_symlink)
     if (!objattr) return;
 
     target.str = get_req_data_after_objattr( objattr, &target.len );
-    target.len = (target.len / sizeof(WCHAR)) * sizeof(WCHAR);
 
-    if ((symlink = create_symlink( root, &name, objattr->attributes, &target, sd )))
+    if (!target.len || (target.len & (sizeof(WCHAR) - 1)))
+        set_error( STATUS_INVALID_PARAMETER );
+    else if ((symlink = create_symlink( root, &name, objattr->attributes | OBJ_OPENLINK, &target, sd )))
     {
         if (get_error() == STATUS_OBJECT_NAME_EXISTS)
         {

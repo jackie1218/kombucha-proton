@@ -460,9 +460,9 @@ struct security_descriptor *mode_to_sd( mode_t mode, const struct sid *user, con
     if (mode & S_IRWXU)
     {
         /* appropriate access rights for the user */
-        ace = set_ace( ace_next( ace ), user, ACCESS_ALLOWED_ACE_TYPE, flags, WRITE_DAC | WRITE_OWNER );
+        ace = set_ace( ace_next( ace ), user, ACCESS_ALLOWED_ACE_TYPE, flags, WRITE_DAC | WRITE_OWNER | DELETE );
         if (mode & S_IRUSR) ace->mask |= FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
-        if (mode & S_IWUSR) ace->mask |= FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD;
+        if (mode & S_IWUSR) ace->mask |= FILE_GENERIC_WRITE | FILE_DELETE_CHILD;
     }
     if ((!(mode & S_IRUSR) && (mode & (S_IRGRP|S_IROTH))) ||
         (!(mode & S_IWUSR) && (mode & (S_IWGRP|S_IWOTH))) ||
@@ -894,8 +894,13 @@ DECL_HANDLER(lock_file)
 
     if ((file = get_file_obj( current->process, req->handle, 0 )))
     {
-        reply->handle = lock_fd( file->fd, req->offset, req->count, req->shared, req->wait );
-        reply->overlapped = is_fd_overlapped( file->fd );
+        if (!(get_handle_access( current->process, req->handle ) & (FILE_READ_DATA | FILE_WRITE_DATA)))
+            set_error( STATUS_ACCESS_DENIED );
+        else
+        {
+            reply->handle = lock_fd( file->fd, req->offset, req->count, req->key, req->shared, req->wait );
+            reply->overlapped = is_fd_overlapped( file->fd );
+        }
         release_object( file );
     }
 }
@@ -907,7 +912,22 @@ DECL_HANDLER(unlock_file)
 
     if ((file = get_file_obj( current->process, req->handle, 0 )))
     {
-        unlock_fd( file->fd, req->offset, req->count );
+        if (!(get_handle_access( current->process, req->handle ) & (FILE_READ_DATA | FILE_WRITE_DATA)))
+            set_error( STATUS_ACCESS_DENIED );
+        else
+            unlock_fd( file->fd, req->offset, req->count, req->key );
+        release_object( file );
+    }
+}
+
+/* check if a byte range conflicts with file locks */
+DECL_HANDLER(check_file_lock)
+{
+    struct file *file;
+
+    if ((file = get_file_obj( current->process, req->handle, 0 )))
+    {
+        check_fd_lock( file->fd, req->offset, req->count, req->key, req->write );
         release_object( file );
     }
 }

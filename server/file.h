@@ -101,8 +101,9 @@ extern int is_same_file_fd( struct fd *fd1, struct fd *fd2 );
 extern int is_fd_removable( struct fd *fd );
 extern int check_fd_events( struct fd *fd, int events );
 extern void set_fd_events( struct fd *fd, int events );
-extern obj_handle_t lock_fd( struct fd *fd, file_pos_t offset, file_pos_t count, int shared, int wait );
-extern void unlock_fd( struct fd *fd, file_pos_t offset, file_pos_t count );
+extern obj_handle_t lock_fd( struct fd *fd, file_pos_t offset, file_pos_t count, unsigned int key, int shared, int wait );
+extern void unlock_fd( struct fd *fd, file_pos_t offset, file_pos_t count, unsigned int key );
+extern void check_fd_lock( struct fd *fd, file_pos_t offset, file_pos_t count, unsigned int key, int write );
 extern void allow_fd_caching( struct fd *fd );
 extern void set_fd_signaled( struct fd *fd, int signaled );
 extern char *dup_fd_name( struct fd *root, const char *name ) __WINE_DEALLOC(free) __WINE_MALLOC;
@@ -223,6 +224,7 @@ extern struct obj_locator get_shared_object_locator( volatile void *object_shm )
 
 extern struct object *create_named_pipe_device( struct object *root, const struct unicode_str *name,
                                                 unsigned int attr, const struct security_descriptor *sd );
+extern int is_named_pipe_fd( struct fd *fd );
 extern struct object *create_mailslot_device( struct object *root, const struct unicode_str *name,
                                               unsigned int attr, const struct security_descriptor *sd );
 extern struct object *create_console_device( struct object *root, const struct unicode_str *name,

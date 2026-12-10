@@ -450,7 +450,7 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
     case APC_VIRTUAL_ALLOC_EX:
     {
         MEM_ADDRESS_REQUIREMENTS r;
-        MEM_EXTENDED_PARAMETER ext[2];
+        MEM_EXTENDED_PARAMETER ext[2] = { 0 };
         ULONG count = 0;
 
         result->type = call->type;
@@ -491,7 +491,7 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
         result->virtual_alloc_ex.status = NtAllocateVirtualMemoryEx( NtCurrentProcess(), &addr, &size,
                                                                      call->virtual_alloc_ex.op_type,
                                                                      call->virtual_alloc_ex.prot,
-                                                                     ext, count );
+                                                                     count ? ext : NULL, count );
         result->virtual_alloc_ex.addr = wine_server_client_ptr( addr );
         result->virtual_alloc_ex.size = size;
         break;
@@ -539,12 +539,22 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
         size = call->virtual_protect.size;
         if ((ULONG_PTR)addr == call->virtual_protect.addr && size == call->virtual_protect.size)
         {
-            ULONG prot;
-            result->virtual_protect.status = NtProtectVirtualMemory( NtCurrentProcess(), &addr, &size,
-                                                                     call->virtual_protect.prot, &prot );
-            result->virtual_protect.addr = wine_server_client_ptr( addr );
-            result->virtual_protect.size = size;
-            result->virtual_protect.prot = prot;
+            if (call->virtual_protect.prot == VIRTUAL_APC_BREAK_COW)
+            {
+                result->virtual_protect.status = virtual_break_cow_range( addr, size );
+                result->virtual_protect.addr = wine_server_client_ptr( addr );
+                result->virtual_protect.size = size;
+                result->virtual_protect.prot = 0;
+            }
+            else
+            {
+                ULONG prot;
+                result->virtual_protect.status = NtProtectVirtualMemory( NtCurrentProcess(), &addr, &size,
+                                                                         call->virtual_protect.prot, &prot );
+                result->virtual_protect.addr = wine_server_client_ptr( addr );
+                result->virtual_protect.size = size;
+                result->virtual_protect.prot = prot;
+            }
         }
         else result->virtual_protect.status = STATUS_INVALID_PARAMETER;
         break;
@@ -554,8 +564,9 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
         size = call->virtual_flush.size;
         if ((ULONG_PTR)addr == call->virtual_flush.addr && size == call->virtual_flush.size)
         {
+            IO_STATUS_BLOCK io;
             result->virtual_flush.status = NtFlushVirtualMemory( NtCurrentProcess(),
-                                                                 (const void **)&addr, &size, 0 );
+                                                                 (const void **)&addr, &size, &io );
             result->virtual_flush.addr = wine_server_client_ptr( addr );
             result->virtual_flush.size = size;
         }
@@ -567,7 +578,7 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
         size = call->virtual_lock.size;
         if ((ULONG_PTR)addr == call->virtual_lock.addr && size == call->virtual_lock.size)
         {
-            result->virtual_lock.status = NtLockVirtualMemory( NtCurrentProcess(), &addr, &size, 0 );
+            result->virtual_lock.status = NtLockVirtualMemory( NtCurrentProcess(), &addr, &size, 1 );
             result->virtual_lock.addr = wine_server_client_ptr( addr );
             result->virtual_lock.size = size;
         }
@@ -579,7 +590,7 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
         size = call->virtual_unlock.size;
         if ((ULONG_PTR)addr == call->virtual_unlock.addr && size == call->virtual_unlock.size)
         {
-            result->virtual_unlock.status = NtUnlockVirtualMemory( NtCurrentProcess(), &addr, &size, 0 );
+            result->virtual_unlock.status = NtUnlockVirtualMemory( NtCurrentProcess(), &addr, &size, 1 );
             result->virtual_unlock.addr = wine_server_client_ptr( addr );
             result->virtual_unlock.size = size;
         }
@@ -597,7 +608,7 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
             offset.QuadPart = call->map_view.offset;
             result->map_view.status = NtMapViewOfSection( wine_server_ptr_handle(call->map_view.handle),
                                                           NtCurrentProcess(),
-                                                          &addr, bits, 0, &offset, &size, 0,
+                                                          &addr, bits, 0, &offset, &size, ViewShare,
                                                           call->map_view.alloc_type, call->map_view.prot );
             result->map_view.addr = wine_server_client_ptr( addr );
             result->map_view.size = size;
@@ -608,7 +619,7 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
     case APC_MAP_VIEW_EX:
     {
         MEM_ADDRESS_REQUIREMENTS addr_req;
-        MEM_EXTENDED_PARAMETER ext[2];
+        MEM_EXTENDED_PARAMETER ext[2] = { 0 };
         ULONG count = 0;
         LARGE_INTEGER offset;
         ULONG_PTR limit_low, limit_high;
@@ -646,7 +657,8 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
         result->map_view_ex.status = NtMapViewOfSectionEx( wine_server_ptr_handle(call->map_view_ex.handle),
                                                            NtCurrentProcess(), &addr, &offset, &size,
                                                            call->map_view_ex.alloc_type,
-                                                           call->map_view_ex.prot, ext, count );
+                                                           call->map_view_ex.prot,
+                                                           count ? ext : NULL, count );
         result->map_view_ex.addr = wine_server_client_ptr( addr );
         result->map_view_ex.size = size;
         if (!self) NtClose( wine_server_ptr_handle(call->map_view_ex.handle) );
@@ -703,16 +715,19 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
     case APC_DUP_HANDLE:
     {
         HANDLE dst_handle = NULL;
+        BOOL close_only = !!(call->dup_handle.options & 0x40000000);
+        ULONG opts = call->dup_handle.options & ~0x40000000;
 
         result->type = call->type;
 
         result->dup_handle.status = NtDuplicateObject( NtCurrentProcess(),
                                                        wine_server_ptr_handle(call->dup_handle.src_handle),
-                                                       wine_server_ptr_handle(call->dup_handle.dst_process),
-                                                       &dst_handle, call->dup_handle.access,
-                                                       call->dup_handle.attributes, call->dup_handle.options );
+                                                       close_only ? NULL : wine_server_ptr_handle(call->dup_handle.dst_process),
+                                                       close_only ? NULL : &dst_handle, call->dup_handle.access,
+                                                       call->dup_handle.attributes, opts );
         result->dup_handle.handle = wine_server_obj_handle( dst_handle );
-        if (!self) NtClose( wine_server_ptr_handle(call->dup_handle.dst_process) );
+        if (!self && call->dup_handle.dst_process)
+            NtClose( wine_server_ptr_handle(call->dup_handle.dst_process) );
         break;
     }
     default:
@@ -860,17 +875,50 @@ NTSTATUS WINAPI NtContinueEx( CONTEXT *context, KCONTINUE_ARGUMENT *args )
 {
     struct user_apc apc;
     NTSTATUS status;
-    BOOL alertable;
+    BOOL alertable = FALSE, deliver_apc = FALSE;
+    const ULONG_PTR ctx_align = (sizeof(void *) == 8) ? 15 : 3;
 
     if ((UINT_PTR)args > 0xff)
-        alertable = args->ContinueFlags & KCONTINUE_FLAG_TEST_ALERT;
+    {
+        if ((ULONG_PTR)args & (sizeof(void *) - 1))
+            return STATUS_DATATYPE_MISALIGNMENT;
+        if (!virtual_check_buffer_for_read( args, sizeof(*args) ))
+            return STATUS_ACCESS_VIOLATION;
+        if ((ULONG)args->ContinueType >= KCONTINUE_LAST ||
+            (args->ContinueFlags & ~(KCONTINUE_FLAG_TEST_ALERT | KCONTINUE_FLAG_DELIVER_APC)) ||
+            args->Reserved[0] || args->Reserved[1])
+            return STATUS_INVALID_PARAMETER;
+        alertable = !!(args->ContinueFlags & KCONTINUE_FLAG_TEST_ALERT);
+        deliver_apc = !!(args->ContinueFlags & KCONTINUE_FLAG_DELIVER_APC);
+    }
     else
+    {
         alertable = !!args;
+    }
+
+    if (!context) return STATUS_ACCESS_VIOLATION;
+    if ((ULONG_PTR)context & ctx_align) return STATUS_DATATYPE_MISALIGNMENT;
+    if (alertable || deliver_apc)
+    {
+        if (!virtual_check_buffer_for_write( context, sizeof(*context) ))
+            return STATUS_ACCESS_VIOLATION;
+    }
+    else
+    {
+        if (!virtual_check_buffer_for_read( context, sizeof(*context) ))
+            return STATUS_ACCESS_VIOLATION;
+    }
 
     if (alertable)
     {
         status = server_select( NULL, 0, SELECT_INTERRUPTIBLE | SELECT_ALERTABLE, 0, NULL, &apc );
         if (status == STATUS_USER_APC) return invoke_user_apc( context, &apc, status );
+    }
+    else if (deliver_apc)
+    {
+        status = server_select( NULL, 0, SELECT_INTERRUPTIBLE | SELECT_ALERTABLE, 0, NULL, &apc );
+        if (status == STATUS_USER_APC) return invoke_user_apc( context, &apc, status );
+        if (status == STATUS_ALERTED) NtAlertThread( GetCurrentThread() );
     }
     return signal_set_full_context( context );
 }
@@ -886,7 +934,7 @@ NTSTATUS WINAPI NtTestAlert(void)
 
     status = server_select( NULL, 0, SELECT_INTERRUPTIBLE | SELECT_ALERTABLE, 0, NULL, &apc );
     if (status == STATUS_USER_APC) invoke_user_apc( NULL, &apc, STATUS_SUCCESS );
-    return STATUS_SUCCESS;
+    return (status == STATUS_ALERTED) ? STATUS_ALERTED : STATUS_SUCCESS;
 }
 
 
@@ -1859,6 +1907,12 @@ NTSTATUS WINAPI NtAllocateReserveObject( HANDLE *handle, const OBJECT_ATTRIBUTES
 }
 
 
+static BOOL is_pseudo_handle_val( HANDLE handle )
+{
+    LONG_PTR v = (LONG_PTR)handle;
+    return (v <= -1 && v >= -6) || handle == (HANDLE)0x7fffffff;
+}
+
 /******************************************************************************
  *           NtDuplicateObject
  */
@@ -1867,11 +1921,18 @@ NTSTATUS WINAPI NtDuplicateObject( HANDLE source_process, HANDLE source, HANDLE 
 {
     sigset_t sigset;
     unsigned int ret;
+    BOOL flush_local;
     int fd = -1;
 
-    if (dest) *dest = 0;
+    if (dest)
+    {
+        if ((ULONG_PTR)dest & (sizeof(HANDLE) - 1)) return STATUS_DATATYPE_MISALIGNMENT;
+        if (!virtual_check_buffer_for_write( dest, sizeof(*dest) )) return STATUS_ACCESS_VIOLATION;
+        *dest = 0;
+    }
 
-    if ((options & DUPLICATE_CLOSE_SOURCE) && source_process != NtCurrentProcess())
+    if ((options & DUPLICATE_CLOSE_SOURCE) && source_process != NtCurrentProcess() &&
+        !is_pseudo_handle_val( source ))
     {
         union apc_call call;
         union apc_result result;
@@ -1880,17 +1941,24 @@ NTSTATUS WINAPI NtDuplicateObject( HANDLE source_process, HANDLE source, HANDLE 
 
         call.dup_handle.type        = APC_DUP_HANDLE;
         call.dup_handle.src_handle  = wine_server_obj_handle( source );
-        call.dup_handle.dst_process = wine_server_obj_handle( dest_process );
+        call.dup_handle.dst_process = wine_server_obj_handle( dest_process ? dest_process : NtCurrentProcess() );
         call.dup_handle.access      = access;
         call.dup_handle.attributes  = attributes;
-        call.dup_handle.options     = options;
+        call.dup_handle.options     = (options & ~0x40000000) | (dest_process ? 0 : 0x40000000);
         ret = server_queue_process_apc( source_process, &call, &result );
-        if (ret != STATUS_SUCCESS) return ret;
-
-        if (!result.dup_handle.status)
-            *dest = wine_server_ptr_handle( result.dup_handle.handle );
-        return result.dup_handle.status;
+        if (ret == STATUS_SUCCESS)
+        {
+            if (!result.dup_handle.status && dest)
+                *dest = wine_server_ptr_handle( result.dup_handle.handle );
+            return result.dup_handle.status;
+        }
+        /* Fall through to direct server dup_handle if APC queueing failed (e.g. invalid dest_process
+         * or suspended/exiting source_process) so DUPLICATE_CLOSE_SOURCE semantics still execute. */
     }
+
+    flush_local = (options & DUPLICATE_CLOSE_SOURCE) &&
+                  (source_process == NtCurrentProcess() ||
+                   NtCompareObjects( source_process, NtCurrentProcess() ) == STATUS_SUCCESS);
 
     /* hold fd_cache_mutex to prevent the fd from being added again between the
      * call to remove_fd_from_cache and close_handle */
@@ -1898,7 +1966,7 @@ NTSTATUS WINAPI NtDuplicateObject( HANDLE source_process, HANDLE source, HANDLE 
 
     /* always remove the cached fd; if the server request fails we'll just
      * retrieve it again */
-    if (options & DUPLICATE_CLOSE_SOURCE)
+    if (flush_local)
     {
         fd = remove_fd_from_cache( source );
         close_inproc_sync( source );
@@ -1950,8 +2018,23 @@ NTSTATUS WINAPI NtCompareObjects( HANDLE first, HANDLE second )
  */
 NTSTATUS WINAPI NtCompareTokens( HANDLE first, HANDLE second, BOOLEAN *equal )
 {
-    FIXME( "%p,%p,%p: stub\n", first, second, equal );
-    return STATUS_NOT_IMPLEMENTED;
+    unsigned int status;
+
+    TRACE( "%p, %p, %p\n", first, second, equal );
+
+    if (!equal || !virtual_check_buffer_for_write( equal, sizeof(*equal) ))
+        return STATUS_ACCESS_VIOLATION;
+
+    SERVER_START_REQ( compare_tokens )
+    {
+        req->first  = wine_server_obj_handle( first );
+        req->second = wine_server_obj_handle( second );
+        status = wine_server_call( req );
+        if (!status) *equal = reply->equal != 0;
+    }
+    SERVER_END_REQ;
+
+    return status;
 }
 
 
@@ -1965,7 +2048,7 @@ NTSTATUS WINAPI NtClose( HANDLE handle )
     unsigned int ret;
     int fd;
 
-    if (HandleToLong( handle ) >= ~5 && HandleToLong( handle ) <= ~0)
+    if ((LONG_PTR)handle >= -6 && (LONG_PTR)handle <= -1)
         return STATUS_SUCCESS;
 
     /* hold fd_cache_mutex to prevent the fd from being added again between the
@@ -1988,12 +2071,20 @@ NTSTATUS WINAPI NtClose( HANDLE handle )
 
     if (fd != -1) close( fd );
 
-    if (ret != STATUS_INVALID_HANDLE || !handle) return ret;
-    if (!peb->BeingDebugged) return ret;
-    if (!NtQueryInformationProcess( NtCurrentProcess(), ProcessDebugPort, &port, sizeof(port), NULL) && port)
+    if ((ret == STATUS_INVALID_HANDLE && handle) || ret == STATUS_HANDLE_NOT_CLOSABLE)
     {
-        NtCurrentTeb()->ExceptionCode = ret;
-        call_raise_user_exception_dispatcher();
+        BOOL raise = (peb && (peb->NtGlobalFlag & 0x00400000));
+        if (!raise)
+        {
+            port = 0;
+            if (!NtQueryInformationProcess( NtCurrentProcess(), ProcessDebugPort, &port, sizeof(port), NULL ) && port)
+                raise = TRUE;
+        }
+        if (raise)
+        {
+            NtCurrentTeb()->ExceptionCode = ret;
+            call_raise_user_exception_dispatcher();
+        }
     }
     return ret;
 }

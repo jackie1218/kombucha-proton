@@ -21,6 +21,7 @@
 #include "config.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -74,6 +75,45 @@ struct inproc_sync
 };
 
 static struct list inproc_mutexes = LIST_INIT( inproc_mutexes );
+
+struct orphaned_inproc_mutex
+{
+    struct list          entry;
+    int                  fd;
+    struct timeout_user *gc_timeout;
+};
+
+static struct list orphaned_inproc_mutexes = LIST_INIT( orphaned_inproc_mutexes );
+
+static int is_inproc_mutex_owner_alive( unsigned int tid )
+{
+    unsigned int saved_err = get_error();
+    struct thread *thread = get_thread_from_id( tid );
+    int alive = (thread && thread->state != TERMINATED);
+    if (thread) release_object( thread );
+    else set_error( saved_err );
+    return alive;
+}
+
+static void orphan_mutex_gc_timeout( void *private )
+{
+    struct orphaned_inproc_mutex *orph = private;
+    struct ntsync_mutex_args args;
+    int ret;
+
+    orph->gc_timeout = NULL;
+    ret = ioctl( orph->fd, NTSYNC_IOC_MUTEX_READ, &args );
+    if (ret == -1 || !args.count)
+    {
+        list_remove( &orph->entry );
+        close( orph->fd );
+        free( orph );
+        return;
+    }
+    if (!is_inproc_mutex_owner_alive( args.owner ))
+        ioctl( orph->fd, NTSYNC_IOC_MUTEX_KILL, &args.owner );
+    orph->gc_timeout = add_timeout_user( -TICKS_PER_SEC / 4, orphan_mutex_gc_timeout, orph );
+}
 
 static void inproc_sync_dump( struct object *obj, int verbose );
 static int inproc_sync_signal( struct object *obj, unsigned int access, int signal );
@@ -232,6 +272,7 @@ void signal_inproc_sync( struct inproc_sync *sync )
     if (debug_level) fprintf( stderr, "set_inproc_event %d\n", sync->fd );
     if (do_fsync()) fsync_set_event( sync->fd );
     else            ioctl( sync->fd, NTSYNC_IOC_EVENT_SET, &count );
+    notify_wait_completion_packets( &sync->obj );
 }
 
 void reset_inproc_sync( struct inproc_sync *sync )
@@ -261,13 +302,35 @@ static void inproc_sync_destroy( struct object *obj )
     struct inproc_sync *sync = (struct inproc_sync *)obj;
     assert( obj->ops == &inproc_sync_ops );
     list_remove( &sync->entry );
-    if (do_fsync()) fsync_free_shm_idx( sync->fd );
-    else            close( sync->fd );
+    if (do_fsync())
+    {
+        fsync_free_shm_idx( sync->fd );
+        return;
+    }
+    if (sync->fd != -1 && sync->type == INPROC_SYNC_MUTEX)
+    {
+        struct ntsync_mutex_args args;
+        if (!ioctl( sync->fd, NTSYNC_IOC_MUTEX_READ, &args ) && args.count)
+        {
+            struct orphaned_inproc_mutex *orph = mem_alloc( sizeof(*orph) );
+            if (orph)
+            {
+                if (!is_inproc_mutex_owner_alive( args.owner ))
+                    ioctl( sync->fd, NTSYNC_IOC_MUTEX_KILL, &args.owner );
+                orph->fd = sync->fd;
+                orph->gc_timeout = add_timeout_user( -TICKS_PER_SEC / 4, orphan_mutex_gc_timeout, orph );
+                list_add_tail( &orphaned_inproc_mutexes, &orph->entry );
+                return;
+            }
+        }
+    }
+    if (sync->fd != -1) close( sync->fd );
 }
 
 void abandon_inproc_mutexes( thread_id_t tid )
 {
     struct inproc_sync *mutex;
+    struct orphaned_inproc_mutex *orph, *next;
 
     if (do_fsync())
     {
@@ -278,6 +341,62 @@ void abandon_inproc_mutexes( thread_id_t tid )
 
     LIST_FOR_EACH_ENTRY( mutex, &inproc_mutexes, struct inproc_sync, entry )
         ioctl( mutex->fd, NTSYNC_IOC_MUTEX_KILL, &tid );
+
+    LIST_FOR_EACH_ENTRY_SAFE( orph, next, &orphaned_inproc_mutexes, struct orphaned_inproc_mutex, entry )
+    {
+        if (!ioctl( orph->fd, NTSYNC_IOC_MUTEX_KILL, &tid ) && !orph->gc_timeout)
+            orph->gc_timeout = add_timeout_user( -TICKS_PER_SEC / 4, orphan_mutex_gc_timeout, orph );
+    }
+}
+
+int inproc_sync_try_acquire( struct object *obj )
+{
+    struct ntsync_wait_args args = { 0 };
+    struct inproc_sync *sync;
+    int fd;
+
+    if (do_fsync() || obj->ops != &inproc_sync_ops) return -1;
+    sync = (struct inproc_sync *)obj;
+    fd = sync->fd;
+    args.objs = (uintptr_t)&fd;
+    args.count = 1;
+    args.timeout = 0;
+    args.owner = 1;
+    args.index = ~0u;
+    return ioctl( get_inproc_device_fd(), NTSYNC_IOC_WAIT_ANY, &args ) == 0 ? 1 : 0;
+}
+
+int inproc_sync_is_client_signaled( struct object *obj )
+{
+    struct inproc_sync *sync;
+
+    if (do_fsync() || obj->ops != &inproc_sync_ops) return 0;
+    sync = (struct inproc_sync *)obj;
+    return sync->type == INPROC_SYNC_EVENT || sync->type == INPROC_SYNC_SEMAPHORE;
+}
+
+int inproc_sync_is_manual_event( struct object *obj )
+{
+    struct ntsync_event_args args;
+    struct inproc_sync *sync;
+
+    if (do_fsync() || obj->ops != &inproc_sync_ops) return -1;
+    sync = (struct inproc_sync *)obj;
+    if (sync->type != INPROC_SYNC_EVENT && sync->type != INPROC_SYNC_INTERNAL) return 0;
+    if (ioctl( sync->fd, NTSYNC_IOC_EVENT_READ, &args ) == -1) return 0;
+    return !!args.manual;
+}
+
+int inproc_sync_is_signaled_peek( struct object *obj )
+{
+    struct ntsync_event_args args;
+    struct inproc_sync *sync;
+
+    if (do_fsync() || obj->ops != &inproc_sync_ops) return -1;
+    sync = (struct inproc_sync *)obj;
+    if (sync->type != INPROC_SYNC_EVENT && sync->type != INPROC_SYNC_INTERNAL) return -1;
+    if (ioctl( sync->fd, NTSYNC_IOC_EVENT_READ, &args ) == -1) return -1;
+    return !!args.signaled;
 }
 
 static int get_obj_inproc_sync( struct object *obj, int *type )
@@ -339,6 +458,26 @@ void reset_inproc_sync( struct inproc_sync *sync )
 
 void abandon_inproc_mutexes( thread_id_t tid )
 {
+}
+
+int inproc_sync_try_acquire( struct object *obj )
+{
+    return -1;
+}
+
+int inproc_sync_is_client_signaled( struct object *obj )
+{
+    return 0;
+}
+
+int inproc_sync_is_manual_event( struct object *obj )
+{
+    return -1;
+}
+
+int inproc_sync_is_signaled_peek( struct object *obj )
+{
+    return -1;
 }
 
 static int get_obj_inproc_sync( struct object *obj, int *type )
