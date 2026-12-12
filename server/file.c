@@ -59,6 +59,7 @@
 #include "request.h"
 #include "process.h"
 #include "security.h"
+#include "wine/ntfs_compat.h"
 
 static const WCHAR file_name[] = {'F','i','l','e'};
 
@@ -296,6 +297,7 @@ static void set_xattr_sd( int fd, const struct security_descriptor *sd )
 
     /* there's no point in storing the security descriptor if there's no DACL */
     if (!sd) return;
+    if (wine_is_ntfs_fd( fd )) return;
     dacl = sd_get_dacl( sd, &present );
     if (!present || !dacl) return;
 
@@ -505,6 +507,7 @@ static struct security_descriptor *get_xattr_sd( int fd )
     char buffer[XATTR_SIZE_MAX];
     int n;
 
+    if (wine_is_ntfs_fd( fd )) return NULL;
     n = xattr_fget( fd, WINE_XATTR_SD, buffer, sizeof(buffer) );
     if (n == -1 || n < 2 + sizeof(struct security_descriptor)) return NULL;
 
@@ -522,25 +525,99 @@ static struct security_descriptor *get_xattr_sd( int fd )
     return sd;
 }
 
+static int ntfs_file_user_in_group( gid_t gid )
+{
+    gid_t groups[64];
+    int i, count;
+
+    if (gid == getgid() || gid == getegid()) return 1;
+    count = getgroups( ARRAY_SIZE(groups), groups );
+    if (count < 0)
+    {
+        count = getgroups( 0, NULL );
+        if (count > 0)
+        {
+            gid_t *dyn = malloc( count * sizeof(*dyn) );
+            if (dyn)
+            {
+                count = getgroups( count, dyn );
+                for (i = 0; i < count; i++)
+                {
+                    if (dyn[i] == gid)
+                    {
+                        free( dyn );
+                        return 1;
+                    }
+                }
+                free( dyn );
+            }
+        }
+        return 0;
+    }
+    for (i = 0; i < count; i++)
+        if (groups[i] == gid) return 1;
+    return 0;
+}
+
+static void ntfs_file_adjust_mode_uid( int unix_fd, struct fd *fd, const struct stat *st,
+                                       mode_t *mode_out, uid_t *uid_out )
+{
+    mode_t mode = st->st_mode;
+    uid_t uid = st->st_uid;
+
+    if (uid != getuid() && wine_needs_win_names_fd( unix_fd ))
+    {
+        mode_t eff = (mode & S_IRWXO) << 6;
+        if (ntfs_file_user_in_group( st->st_gid ))
+            eff |= (mode & S_IRWXG) << 3;
+        if (!eff && fd)
+        {
+            char *path = dup_fd_name( fd, "" );
+            if (path)
+            {
+                if (access( path, R_OK ) == 0) eff |= S_IRUSR;
+                if (access( path, W_OK ) == 0) eff |= S_IWUSR;
+                if (access( path, X_OK ) == 0) eff |= S_IXUSR;
+                free( path );
+            }
+        }
+        if (eff)
+        {
+            uid = getuid();
+            mode = (mode & ~S_IRWXU) | (eff & S_IRWXU);
+        }
+    }
+
+    *mode_out = mode;
+    *uid_out = uid;
+}
+
 struct security_descriptor *get_file_sd( struct object *obj, struct fd *fd, mode_t *mode,
                                          uid_t *uid )
 {
     int unix_fd = get_unix_fd( fd );
     struct stat st;
     struct security_descriptor *sd;
+    mode_t sd_mode;
+    uid_t sd_uid;
 
     if (unix_fd == -1 || fstat( unix_fd, &st ) == -1)
         return obj->sd;
 
     /* mode and uid the same? if so, no need to re-generate security descriptor */
-    if (obj->sd && (st.st_mode & (S_IRWXU|S_IRWXO)) == (*mode & (S_IRWXU|S_IRWXO)) &&
+    if (obj->sd &&
+        (st.st_mode & (S_IRWXU|S_IRWXG|S_IRWXO)) == (*mode & (S_IRWXU|S_IRWXG|S_IRWXO)) &&
         (st.st_uid == *uid))
         return obj->sd;
 
     sd = get_xattr_sd( unix_fd );
-    if (!sd) sd = mode_to_sd( st.st_mode,
-                              security_unix_uid_to_sid( st.st_uid ),
-                              token_get_primary_group( current->process->token ));
+    if (!sd)
+    {
+        ntfs_file_adjust_mode_uid( unix_fd, fd, &st, &sd_mode, &sd_uid );
+        sd = mode_to_sd( sd_mode,
+                         security_unix_uid_to_sid( sd_uid ),
+                         token_get_primary_group( current->process->token ));
+    }
     if (!sd) return obj->sd;
 
     *mode = st.st_mode;
@@ -695,9 +772,13 @@ int set_file_sd( struct object *obj, struct fd *fd, mode_t *mode, uid_t *uid,
 
             if (((st.st_mode ^ new_mode) & (S_IRWXU|S_IRWXG|S_IRWXO)) && fchmod( unix_fd, new_mode ) == -1)
             {
-                free( new_sd );
-                file_set_error();
-                return 0;
+                if (!((errno == EPERM || errno == EOPNOTSUPP || errno == ENOSYS || errno == EINVAL) &&
+                      wine_needs_win_names_fd( unix_fd )))
+                {
+                    free( new_sd );
+                    file_set_error();
+                    return 0;
+                }
             }
 
             *mode = (*mode & S_IFMT) | new_mode;
@@ -802,6 +883,19 @@ void file_set_error(void)
     case ENXIO:     set_error( STATUS_NO_SUCH_DEVICE ); break;
     case EXDEV:     set_error( STATUS_NOT_SAME_DEVICE ); break;
     case ELOOP:     set_error( STATUS_REPARSE_POINT_NOT_RESOLVED ); break;
+    case ENAMETOOLONG: set_error( STATUS_NAME_TOO_LONG ); break;
+#ifdef EILSEQ
+    case EILSEQ:    set_error( STATUS_OBJECT_NAME_INVALID ); break;
+#endif
+#ifdef EOPNOTSUPP
+    case EOPNOTSUPP:
+#endif
+#if defined(ENOTSUP) && (!defined(EOPNOTSUPP) || ENOTSUP != EOPNOTSUPP)
+    case ENOTSUP:
+#endif
+#if defined(EOPNOTSUPP) || defined(ENOTSUP)
+                    set_error( STATUS_NOT_SUPPORTED ); break;
+#endif
 #ifdef EOVERFLOW
     case EOVERFLOW: set_error( STATUS_INVALID_PARAMETER ); break;
 #endif
