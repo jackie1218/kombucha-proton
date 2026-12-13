@@ -2716,7 +2716,9 @@ static HRESULT StorageBaseImpl_CopyStream(
   StorageBaseImpl *src, DirRef src_entry)
 {
   HRESULT hr;
-  BYTE data[4096];
+  BYTE stack_data[4096];
+  BYTE *data = stack_data;
+  ULONG buf_size = sizeof(stack_data);
   DirEntry srcdata;
   ULARGE_INTEGER bytes_copied;
   ULONG bytestocopy, bytesread, byteswritten;
@@ -2725,12 +2727,23 @@ static HRESULT StorageBaseImpl_CopyStream(
 
   if (SUCCEEDED(hr))
   {
+    if (srcdata.size.QuadPart > sizeof(stack_data))
+    {
+      ULONG alloc_size = (srcdata.size.QuadPart < 65536) ? srcdata.size.LowPart : 65536;
+      BYTE *heap_data = HeapAlloc(GetProcessHeap(), 0, alloc_size);
+      if (heap_data)
+      {
+        data = heap_data;
+        buf_size = alloc_size;
+      }
+    }
+
     hr = StorageBaseImpl_StreamSetSize(dst, dst_entry, srcdata.size);
 
     bytes_copied.QuadPart = 0;
     while (bytes_copied.QuadPart < srcdata.size.QuadPart && SUCCEEDED(hr))
     {
-      bytestocopy = min(4096, srcdata.size.QuadPart - bytes_copied.QuadPart);
+      bytestocopy = min(buf_size, srcdata.size.QuadPart - bytes_copied.QuadPart);
 
       hr = StorageBaseImpl_StreamReadAt(src, src_entry, bytes_copied, bytestocopy,
         data, &bytesread);
@@ -2745,6 +2758,9 @@ static HRESULT StorageBaseImpl_CopyStream(
         bytes_copied.QuadPart += byteswritten;
       }
     }
+
+    if (data != stack_data)
+      HeapFree(GetProcessHeap(), 0, data);
   }
 
   return hr;
@@ -3186,10 +3202,14 @@ static HRESULT StorageImpl_DestroyDirEntry(
 {
   BYTE emptyData[RAW_DIRENTRY_SIZE];
   StorageImpl *storage = (StorageImpl*)base;
+  HRESULT hr;
 
   memset(emptyData, 0, RAW_DIRENTRY_SIZE);
 
-  return StorageImpl_WriteRawDirEntry(storage, index, emptyData);
+  hr = StorageImpl_WriteRawDirEntry(storage, index, emptyData);
+  if (SUCCEEDED(hr) && index < storage->firstFreeDirEntry)
+    storage->firstFreeDirEntry = index;
+  return hr;
 }
 
 /******************************************************************************
@@ -3283,7 +3303,7 @@ static HRESULT StorageImpl_CreateDirEntry(
   DirRef *index)
 {
   StorageImpl *storage = (StorageImpl*)base;
-  ULONG       currentEntryIndex    = 0;
+  ULONG       currentEntryIndex    = storage->firstFreeDirEntry;
   ULONG       newEntryIndex        = DIRENTRY_NULL;
   HRESULT hr = S_OK;
   BYTE currentData[RAW_DIRENTRY_SIZE];
@@ -3378,7 +3398,10 @@ static HRESULT StorageImpl_CreateDirEntry(
   hr = StorageImpl_WriteRawDirEntry(storage, newEntryIndex, currentData);
 
   if (SUCCEEDED(hr))
+  {
+    storage->firstFreeDirEntry = (newData->sizeOfNameString != 0) ? (newEntryIndex + 1) : newEntryIndex;
     *index = newEntryIndex;
+  }
 
   return hr;
 }
@@ -3801,6 +3824,7 @@ static void Storage32Impl_AddBlockDepot(StorageImpl* This, ULONG blockIndex, ULO
   ULONG rangeLockIndex = RANGELOCK_FIRST / This->bigBlockSize - 1;
   ULONG blocksPerDepot = This->bigBlockSize / sizeof(ULONG);
   ULONG rangeLockDepot = rangeLockIndex / blocksPerDepot;
+  ULONG i;
 
   /*
    * Initialize blocks as free
@@ -3810,10 +3834,16 @@ static void Storage32Impl_AddBlockDepot(StorageImpl* This, ULONG blockIndex, ULO
   /* Reserve the range lock sector */
   if (depotIndex == rangeLockDepot)
   {
-    ((ULONG*)blockBuffer)[rangeLockIndex % blocksPerDepot] = BLOCK_END_OF_CHAIN;
+    StorageUtl_WriteDWord(blockBuffer, (rangeLockIndex % blocksPerDepot) * sizeof(ULONG), BLOCK_END_OF_CHAIN);
   }
 
   StorageImpl_WriteBigBlock(This, blockIndex, blockBuffer);
+
+  for (i = 0; i < blocksPerDepot; i++)
+    This->blockDepotCached[i] = BLOCK_UNUSED;
+  if (depotIndex == rangeLockDepot)
+    This->blockDepotCached[rangeLockIndex % blocksPerDepot] = BLOCK_END_OF_CHAIN;
+  This->indexBlockDepotCached = depotIndex;
 }
 
 /******************************************************************************
@@ -4007,8 +4037,6 @@ static HRESULT StorageImpl_GetNextBlockInChain(
    */
   if (depotBlockCount != This->indexBlockDepotCached)
   {
-    This->indexBlockDepotCached = depotBlockCount;
-
     if (depotBlockCount < COUNT_BBDEPOTINHEADER)
     {
       depotBlockIndexPos = This->bigBlockDepotStart[depotBlockCount];
@@ -4033,6 +4061,8 @@ static HRESULT StorageImpl_GetNextBlockInChain(
       StorageUtl_ReadDWord(depotBuffer, index*sizeof(ULONG), nextBlockIndex);
       This->blockDepotCached[index] = *nextBlockIndex;
     }
+
+    This->indexBlockDepotCached = depotBlockCount;
   }
 
   *nextBlockIndex = This->blockDepotCached[depotBlockOffset/sizeof(ULONG)];
@@ -4131,14 +4161,14 @@ static void StorageImpl_SetNextBlockInChain(
  *
  */
 static ULONG StorageImpl_GetNextFreeBigBlock(
-  StorageImpl* This, ULONG neededAddNumBlocks)
+  StorageImpl* This, ULONG neededAddNumBlocks, ULONGLONG *knownFileSize)
 {
   ULONG depotBlockIndexPos;
   BYTE depotBuffer[MAX_BIG_BLOCK_SIZE];
   ULONG depotBlockOffset;
   ULONG blocksPerDepot    = This->bigBlockSize / sizeof(ULONG);
   ULONG nextBlockIndex    = BLOCK_SPECIAL;
-  int   depotIndex        = 0;
+  ULONG depotIndex        = 0;
   ULONG freeBlock         = BLOCK_UNUSED;
   ULONG read;
   ULARGE_INTEGER neededSize;
@@ -4230,22 +4260,37 @@ static ULONG StorageImpl_GetNextFreeBigBlock(
       }
     }
 
-    StorageImpl_ReadBigBlock(This, depotBlockIndexPos, depotBuffer, &read);
+    if (depotIndex != This->indexBlockDepotCached)
+    {
+      StorageImpl_ReadBigBlock(This, depotBlockIndexPos, depotBuffer, &read);
+
+      if (read)
+      {
+        ULONG i;
+        for (i = 0; i < blocksPerDepot; i++)
+          StorageUtl_ReadDWord(depotBuffer, i * sizeof(ULONG), &This->blockDepotCached[i]);
+        This->indexBlockDepotCached = depotIndex;
+      }
+    }
+    else
+    {
+      read = This->bigBlockSize;
+    }
 
     if (read)
     {
-      while ( ( (depotBlockOffset/sizeof(ULONG) ) < blocksPerDepot) &&
-              ( nextBlockIndex != BLOCK_UNUSED))
+      ULONG slot = depotBlockOffset / sizeof(ULONG);
+
+      while (slot < blocksPerDepot && nextBlockIndex != BLOCK_UNUSED)
       {
-        StorageUtl_ReadDWord(depotBuffer, depotBlockOffset, &nextBlockIndex);
+        nextBlockIndex = This->blockDepotCached[slot];
 
         if (nextBlockIndex == BLOCK_UNUSED)
         {
-          freeBlock = (depotIndex * blocksPerDepot) +
-                      (depotBlockOffset/sizeof(ULONG));
+          freeBlock = (depotIndex * blocksPerDepot) + slot;
         }
 
-        depotBlockOffset += sizeof(ULONG);
+        slot++;
       }
     }
 
@@ -4256,14 +4301,25 @@ static ULONG StorageImpl_GetNextFreeBigBlock(
   /*
    * make sure that the block physically exists before using it
    */
-  neededSize.QuadPart = StorageImpl_GetBigBlockOffset(This, freeBlock)+This->bigBlockSize * neededAddNumBlocks;
+  neededSize.QuadPart = StorageImpl_GetBigBlockOffset(This, freeBlock) +
+                        (ULONGLONG)This->bigBlockSize * neededAddNumBlocks;
 
-  ILockBytes_Stat(This->lockBytes, &statstg, STATFLAG_NONAME);
+  if (!knownFileSize || neededSize.QuadPart > *knownFileSize)
+  {
+    ILockBytes_Stat(This->lockBytes, &statstg, STATFLAG_NONAME);
 
-  if (neededSize.QuadPart > statstg.cbSize.QuadPart)
-    ILockBytes_SetSize(This->lockBytes, neededSize);
+    if (neededSize.QuadPart > statstg.cbSize.QuadPart)
+    {
+      ILockBytes_SetSize(This->lockBytes, neededSize);
+      if (knownFileSize) *knownFileSize = neededSize.QuadPart;
+    }
+    else if (knownFileSize)
+    {
+      *knownFileSize = statstg.cbSize.QuadPart;
+    }
+  }
 
-  This->prevFreeBlock = freeBlock;
+  This->prevFreeBlock = freeBlock + 1;
 
   return freeBlock;
 }
@@ -4300,34 +4356,32 @@ static HRESULT StorageImpl_BaseReadDirEntry(StorageBaseImpl *base,
 
 static BlockChainStream **StorageImpl_GetFreeBlockChainCacheEntry(StorageImpl* This)
 {
-  int i;
+  int i, lru_index = 0;
 
-  for (i=0; i<BLOCKCHAIN_CACHE_SIZE; i++)
+  for (i = 0; i < BLOCKCHAIN_CACHE_SIZE; i++)
   {
     if (!This->blockChainCache[i])
     {
+      This->blockChainCacheTick[i] = ++This->blockChainCacheCounter;
       return &This->blockChainCache[i];
     }
+    if (This->blockChainCacheTick[i] < This->blockChainCacheTick[lru_index])
+      lru_index = i;
   }
 
-  i = This->blockChainToEvict;
+  BlockChainStream_Destroy(This->blockChainCache[lru_index]);
+  This->blockChainCache[lru_index] = NULL;
+  This->blockChainCacheTick[lru_index] = ++This->blockChainCacheCounter;
 
-  BlockChainStream_Destroy(This->blockChainCache[i]);
-  This->blockChainCache[i] = NULL;
-
-  This->blockChainToEvict++;
-  if (This->blockChainToEvict == BLOCKCHAIN_CACHE_SIZE)
-    This->blockChainToEvict = 0;
-
-  return &This->blockChainCache[i];
+  return &This->blockChainCache[lru_index];
 }
 
 static BlockChainStream **StorageImpl_GetCachedBlockChainStream(StorageImpl *This,
     DirRef index)
 {
-  int i, free_index=-1;
+  int i, free_index = -1, lru_index = -1;
 
-  for (i=0; i<BLOCKCHAIN_CACHE_SIZE; i++)
+  for (i = 0; i < BLOCKCHAIN_CACHE_SIZE; i++)
   {
     if (!This->blockChainCache[i])
     {
@@ -4335,23 +4389,25 @@ static BlockChainStream **StorageImpl_GetCachedBlockChainStream(StorageImpl *Thi
     }
     else if (This->blockChainCache[i]->ownerDirEntry == index)
     {
+      This->blockChainCacheTick[i] = ++This->blockChainCacheCounter;
       return &This->blockChainCache[i];
+    }
+    else if (lru_index == -1 || This->blockChainCacheTick[i] < This->blockChainCacheTick[lru_index])
+    {
+      lru_index = i;
     }
   }
 
   if (free_index == -1)
   {
-    free_index = This->blockChainToEvict;
+    free_index = lru_index;
 
     BlockChainStream_Destroy(This->blockChainCache[free_index]);
     This->blockChainCache[free_index] = NULL;
-
-    This->blockChainToEvict++;
-    if (This->blockChainToEvict == BLOCKCHAIN_CACHE_SIZE)
-      This->blockChainToEvict = 0;
   }
 
   This->blockChainCache[free_index] = BlockChainStream_Construct(This, NULL, index);
+  This->blockChainCacheTick[free_index] = This->blockChainCache[free_index] ? ++This->blockChainCacheCounter : 0;
   return &This->blockChainCache[free_index];
 }
 
@@ -4359,12 +4415,13 @@ static void StorageImpl_DeleteCachedBlockChainStream(StorageImpl *This, DirRef i
 {
   int i;
 
-  for (i=0; i<BLOCKCHAIN_CACHE_SIZE; i++)
+  for (i = 0; i < BLOCKCHAIN_CACHE_SIZE; i++)
   {
     if (This->blockChainCache[i] && This->blockChainCache[i]->ownerDirEntry == index)
     {
       BlockChainStream_Destroy(This->blockChainCache[i]);
       This->blockChainCache[i] = NULL;
+      This->blockChainCacheTick[i] = 0;
       return;
     }
   }
@@ -4663,6 +4720,7 @@ static HRESULT StorageImpl_Refresh(StorageImpl *This, BOOL new_object, BOOL crea
   This->prevFreeBlock = 0;
 
   This->firstFreeSmallBlock = 0;
+  This->firstFreeDirEntry = 0;
 
   /* Read the extended big block depot locations. */
   if (This->extBigBlockDepotCount != 0)
@@ -4790,7 +4848,9 @@ static HRESULT StorageImpl_Refresh(StorageImpl *This, BOOL new_object, BOOL crea
     {
       BlockChainStream_Destroy(This->blockChainCache[i]);
       This->blockChainCache[i] = NULL;
+      This->blockChainCacheTick[i] = 0;
     }
+    This->blockChainCacheCounter = 0;
   }
 
   return hr;
@@ -7143,18 +7203,23 @@ static HRESULT BlockChainStream_UpdateIndexCache(BlockChainStream* This)
   return S_OK;
 }
 
-/* Locate the nth block in this stream. */
-static ULONG BlockChainStream_GetSectorOfOffset(BlockChainStream *This, ULONG offset)
+/* Locate the run containing the nth block in this stream. */
+static const struct BlockChainRun *BlockChainStream_GetRunOfOffset(BlockChainStream *This, ULONG offset)
 {
-  ULONG min_offset = 0, max_offset = This->numBlocks-1;
-  ULONG min_run = 0, max_run = This->indexCacheLen-1;
+  ULONG min_offset, max_offset;
+  ULONG min_run, max_run;
 
-  if (offset >= This->numBlocks)
-    return BLOCK_END_OF_CHAIN;
+  if (offset >= This->numBlocks || This->indexCacheLen == 0)
+    return NULL;
+
+  min_offset = 0;
+  max_offset = This->numBlocks - 1;
+  min_run = 0;
+  max_run = This->indexCacheLen - 1;
 
   while (min_run < max_run)
   {
-    ULONG run_to_check = min_run + (offset - min_offset) * (max_run - min_run) / (max_offset - min_offset);
+    ULONG run_to_check = min_run + (ULONG)(((ULONGLONG)(offset - min_offset) * (max_run - min_run)) / (max_offset - min_offset));
     if (offset < This->indexCache[run_to_check].firstOffset)
     {
       max_offset = This->indexCache[run_to_check].firstOffset-1;
@@ -7170,7 +7235,18 @@ static ULONG BlockChainStream_GetSectorOfOffset(BlockChainStream *This, ULONG of
       min_run = max_run = run_to_check;
   }
 
-  return This->indexCache[min_run].firstSector + offset - This->indexCache[min_run].firstOffset;
+  return &This->indexCache[min_run];
+}
+
+/* Locate the nth block in this stream. */
+static ULONG BlockChainStream_GetSectorOfOffset(BlockChainStream *This, ULONG offset)
+{
+  const struct BlockChainRun *run = BlockChainStream_GetRunOfOffset(This, offset);
+
+  if (!run)
+    return BLOCK_END_OF_CHAIN;
+
+  return run->firstSector + offset - run->firstOffset;
 }
 
 static HRESULT BlockChainStream_GetBlockAtOffset(BlockChainStream *This,
@@ -7373,6 +7449,69 @@ static BOOL BlockChainStream_Shrink(BlockChainStream* This,
   return TRUE;
 }
 
+struct FatWriteBatch
+{
+  StorageImpl *storage;
+  ULONG depotBlock;
+  ULONG startSlot;
+  ULONG count;
+  DWORD entries[MAX_BIG_BLOCK_SIZE / sizeof(ULONG)];
+};
+
+static void FatWriteBatch_Flush(struct FatWriteBatch *batch)
+{
+  ULONG depotBlockIndexPos;
+  ULARGE_INTEGER ulOffset;
+  DWORD wrote;
+
+  if (batch->count == 0)
+    return;
+
+  if (batch->depotBlock < COUNT_BBDEPOTINHEADER)
+    depotBlockIndexPos = batch->storage->bigBlockDepotStart[batch->depotBlock];
+  else
+    depotBlockIndexPos = Storage32Impl_GetExtDepotBlock(batch->storage, batch->depotBlock);
+
+  ulOffset.QuadPart = StorageImpl_GetBigBlockOffset(batch->storage, depotBlockIndexPos) +
+                      batch->startSlot * sizeof(ULONG);
+  StorageImpl_WriteAt(batch->storage, ulOffset, batch->entries,
+                      batch->count * sizeof(ULONG), &wrote);
+
+  batch->count = 0;
+  batch->depotBlock = 0xFFFFFFFF;
+}
+
+static void FatWriteBatch_Set(struct FatWriteBatch *batch, ULONG blockIndex, ULONG nextBlock)
+{
+  StorageImpl *This = batch->storage;
+  ULONG blocksPerDepot = This->bigBlockSize / sizeof(ULONG);
+  ULONG depotBlockCount = blockIndex / blocksPerDepot;
+  ULONG slot = blockIndex % blocksPerDepot;
+
+  assert(depotBlockCount < This->bigBlockDepotCount);
+  assert(blockIndex != nextBlock);
+
+  if (blockIndex == (RANGELOCK_FIRST / This->bigBlockSize) - 1)
+    ERR("Using range lock page\n");
+
+  if (depotBlockCount == This->indexBlockDepotCached)
+    This->blockDepotCached[slot] = nextBlock;
+
+  if (batch->count > 0 &&
+      (batch->depotBlock != depotBlockCount || batch->startSlot + batch->count != slot))
+  {
+    FatWriteBatch_Flush(batch);
+  }
+
+  if (batch->count == 0)
+  {
+    batch->depotBlock = depotBlockCount;
+    batch->startSlot = slot;
+  }
+
+  batch->entries[batch->count++] = htole32(nextBlock);
+}
+
 /******************************************************************************
  *      BlockChainStream_Enlarge
  *
@@ -7384,6 +7523,19 @@ static BOOL BlockChainStream_Enlarge(BlockChainStream* This,
   ULONG blockIndex, currentBlock;
   ULONG newNumBlocks;
   ULONG oldNumBlocks = 0;
+  ULONGLONG knownFileSize = 0;
+  struct FatWriteBatch fatBatch;
+
+  /*
+   * Figure out how many blocks are needed to contain this stream
+   */
+  newNumBlocks = newSize.QuadPart / This->parentStorage->bigBlockSize;
+
+  if ((newSize.QuadPart % This->parentStorage->bigBlockSize) != 0)
+    newNumBlocks++;
+
+  if (newNumBlocks == 0)
+    return TRUE;
 
   blockIndex = BlockChainStream_GetHeadOfChain(This);
 
@@ -7392,10 +7544,13 @@ static BOOL BlockChainStream_Enlarge(BlockChainStream* This,
    */
   if (blockIndex == BLOCK_END_OF_CHAIN)
   {
-    blockIndex = StorageImpl_GetNextFreeBigBlock(This->parentStorage, 1);
-    StorageImpl_SetNextBlockInChain(This->parentStorage,
-                                      blockIndex,
-                                      BLOCK_END_OF_CHAIN);
+    blockIndex = StorageImpl_GetNextFreeBigBlock(This->parentStorage, newNumBlocks, &knownFileSize);
+    if (newNumBlocks == 1)
+    {
+      StorageImpl_SetNextBlockInChain(This->parentStorage,
+                                        blockIndex,
+                                        BLOCK_END_OF_CHAIN);
+    }
 
     if (This->headOfStreamPlaceHolder != 0)
     {
@@ -7422,14 +7577,6 @@ static BOOL BlockChainStream_Enlarge(BlockChainStream* This,
     This->tailIndex = blockIndex;
     This->numBlocks = 1;
   }
-
-  /*
-   * Figure out how many blocks are needed to contain this stream
-   */
-  newNumBlocks = newSize.QuadPart / This->parentStorage->bigBlockSize;
-
-  if ((newSize.QuadPart % This->parentStorage->bigBlockSize) != 0)
-    newNumBlocks++;
 
   /*
    * Go to the current end of chain
@@ -7459,25 +7606,30 @@ static BOOL BlockChainStream_Enlarge(BlockChainStream* This,
    */
   if (oldNumBlocks < newNumBlocks)
   {
+    fatBatch.storage = This->parentStorage;
+    fatBatch.depotBlock = 0xFFFFFFFF;
+    fatBatch.startSlot = 0;
+    fatBatch.count = 0;
+
     while (oldNumBlocks < newNumBlocks)
     {
-      blockIndex = StorageImpl_GetNextFreeBigBlock(This->parentStorage, newNumBlocks - oldNumBlocks);
+      if (fatBatch.count > 0 && fatBatch.depotBlock != This->parentStorage->indexBlockDepotCached)
+        FatWriteBatch_Flush(&fatBatch);
 
-      StorageImpl_SetNextBlockInChain(
-	This->parentStorage,
-	currentBlock,
-	blockIndex);
+      blockIndex = StorageImpl_GetNextFreeBigBlock(This->parentStorage,
+                                                   newNumBlocks - oldNumBlocks,
+                                                   &knownFileSize);
 
-      StorageImpl_SetNextBlockInChain(
-        This->parentStorage,
-	blockIndex,
-	BLOCK_END_OF_CHAIN);
+      FatWriteBatch_Set(&fatBatch, currentBlock, blockIndex);
 
       currentBlock = blockIndex;
       oldNumBlocks++;
     }
 
-    This->tailIndex = blockIndex;
+    FatWriteBatch_Set(&fatBatch, currentBlock, BLOCK_END_OF_CHAIN);
+    FatWriteBatch_Flush(&fatBatch);
+
+    This->tailIndex = currentBlock;
     This->numBlocks = newNumBlocks;
   }
 
@@ -7570,8 +7722,11 @@ HRESULT BlockChainStream_ReadAt(BlockChainStream* This,
   void*          buffer,
   ULONG*         bytesRead)
 {
-  ULONG blockNoInSequence = offset.QuadPart / This->parentStorage->bigBlockSize;
-  ULONG offsetInBlock     = offset.QuadPart % This->parentStorage->bigBlockSize;
+  ULONG bigBlockSize      = This->parentStorage->bigBlockSize;
+  ULONG blockNoInSequence = offset.QuadPart / bigBlockSize;
+  ULONG offsetInBlock     = offset.QuadPart % bigBlockSize;
+  ULONG rangeLockSector   = RANGELOCK_FIRST / bigBlockSize - 1;
+  ULONG maxSpanBlocks     = (1024 * 1024) / bigBlockSize;
   ULONG bytesToReadInBuffer;
   ULONG blockIndex;
   BYTE* bufferWalker;
@@ -7580,11 +7735,6 @@ HRESULT BlockChainStream_ReadAt(BlockChainStream* This,
   BlockChainBlock *cachedBlock;
 
   TRACE("%p, %li, %p, %lu, %p.\n",This, offset.LowPart, buffer, size, bytesRead);
-
-  /*
-   * Find the first block in the stream that contains part of the buffer.
-   */
-  blockIndex = BlockChainStream_GetSectorOfOffset(This, blockNoInSequence);
 
   *bytesRead   = 0;
 
@@ -7608,7 +7758,72 @@ HRESULT BlockChainStream_ReadAt(BlockChainStream* This,
      * Calculate how many bytes we can copy from this big block.
      */
     bytesToReadInBuffer =
-      min(This->parentStorage->bigBlockSize - offsetInBlock, size);
+      min(bigBlockSize - offsetInBlock, size);
+
+    /*
+     * Coalesce contiguous multi-block reads within a single run into one
+     * ILockBytes_ReadAt call, stopping before any cached block or the range
+     * lock sector and leaving any trailing partial block to the block cache.
+     */
+    if (size > bytesToReadInBuffer)
+    {
+      const struct BlockChainRun *run = BlockChainStream_GetRunOfOffset(This, blockNoInSequence);
+
+      if (!run)
+        return STG_E_DOCFILECORRUPT;
+      else
+      {
+        ULONG extraFullBlocks = (size - bytesToReadInBuffer) / bigBlockSize;
+        ULONG spanBlocks = 1 + extraFullBlocks;
+        ULONG availBlocks = run->lastOffset - blockNoInSequence + 1;
+        ULONG firstSector = run->firstSector + (blockNoInSequence - run->firstOffset);
+        int i;
+
+        if (spanBlocks > availBlocks)
+          spanBlocks = availBlocks;
+        if (spanBlocks > maxSpanBlocks)
+          spanBlocks = maxSpanBlocks;
+
+        for (i = 0; i < 2; i++)
+        {
+          if (This->cachedBlocks[i].index != 0xffffffff &&
+              This->cachedBlocks[i].index >= blockNoInSequence &&
+              This->cachedBlocks[i].index - blockNoInSequence < spanBlocks)
+          {
+            spanBlocks = This->cachedBlocks[i].index - blockNoInSequence;
+          }
+        }
+
+        if (firstSector <= rangeLockSector && rangeLockSector - firstSector < spanBlocks)
+          spanBlocks = rangeLockSector - firstSector;
+
+        if (spanBlocks >= 2)
+        {
+          ULONG spanBytes = bytesToReadInBuffer + (spanBlocks - 1) * bigBlockSize;
+
+          ulOffset.QuadPart = StorageImpl_GetBigBlockOffset(This->parentStorage, firstSector) +
+                              offsetInBlock;
+          bytesReadAt = 0;
+
+          StorageImpl_ReadAt(This->parentStorage,
+               ulOffset,
+               bufferWalker,
+               spanBytes,
+               &bytesReadAt);
+
+          bufferWalker += bytesReadAt;
+          size         -= bytesReadAt;
+          *bytesRead   += bytesReadAt;
+
+          if (bytesReadAt != spanBytes)
+            break;
+
+          blockNoInSequence += spanBlocks;
+          offsetInBlock = 0;
+          continue;
+        }
+      }
+    }
 
     hr = BlockChainStream_GetBlockAtOffset(This, blockNoInSequence, &cachedBlock, &blockIndex, size == bytesToReadInBuffer);
 
@@ -7620,6 +7835,7 @@ HRESULT BlockChainStream_ReadAt(BlockChainStream* This,
       /* Not in cache, and we're going to read past the end of the block. */
       ulOffset.QuadPart = StorageImpl_GetBigBlockOffset(This->parentStorage, blockIndex) +
                                offsetInBlock;
+      bytesReadAt = 0;
 
       StorageImpl_ReadAt(This->parentStorage,
            ulOffset,
@@ -7667,8 +7883,11 @@ HRESULT BlockChainStream_WriteAt(BlockChainStream* This,
   const void*       buffer,
   ULONG*            bytesWritten)
 {
-  ULONG blockNoInSequence = offset.QuadPart / This->parentStorage->bigBlockSize;
-  ULONG offsetInBlock     = offset.QuadPart % This->parentStorage->bigBlockSize;
+  ULONG bigBlockSize      = This->parentStorage->bigBlockSize;
+  ULONG blockNoInSequence = offset.QuadPart / bigBlockSize;
+  ULONG offsetInBlock     = offset.QuadPart % bigBlockSize;
+  ULONG rangeLockSector   = RANGELOCK_FIRST / bigBlockSize - 1;
+  ULONG maxSpanBlocks     = (1024 * 1024) / bigBlockSize;
   ULONG bytesToWrite;
   ULONG blockIndex;
   const BYTE* bufferWalker;
@@ -7687,7 +7906,75 @@ HRESULT BlockChainStream_WriteAt(BlockChainStream* This,
      * Calculate how many bytes we can copy to this big block.
      */
     bytesToWrite =
-      min(This->parentStorage->bigBlockSize - offsetInBlock, size);
+      min(bigBlockSize - offsetInBlock, size);
+
+    /*
+     * Coalesce contiguous multi-block writes within a single run into one
+     * ILockBytes_WriteAt call, stopping before any cached block or the range
+     * lock sector and leaving any trailing partial block to the block cache.
+     */
+    if (size > bytesToWrite)
+    {
+      const struct BlockChainRun *run = BlockChainStream_GetRunOfOffset(This, blockNoInSequence);
+
+      if (!run)
+      {
+        ERR("not enough blocks in chain to write data\n");
+        return STG_E_DOCFILECORRUPT;
+      }
+      else
+      {
+        ULONG extraFullBlocks = (size - bytesToWrite) / bigBlockSize;
+        ULONG spanBlocks = 1 + extraFullBlocks;
+        ULONG availBlocks = run->lastOffset - blockNoInSequence + 1;
+        ULONG firstSector = run->firstSector + (blockNoInSequence - run->firstOffset);
+        int i;
+
+        if (spanBlocks > availBlocks)
+          spanBlocks = availBlocks;
+        if (spanBlocks > maxSpanBlocks)
+          spanBlocks = maxSpanBlocks;
+
+        for (i = 0; i < 2; i++)
+        {
+          if (This->cachedBlocks[i].index != 0xffffffff &&
+              This->cachedBlocks[i].index >= blockNoInSequence &&
+              This->cachedBlocks[i].index - blockNoInSequence < spanBlocks)
+          {
+            spanBlocks = This->cachedBlocks[i].index - blockNoInSequence;
+          }
+        }
+
+        if (firstSector <= rangeLockSector && rangeLockSector - firstSector < spanBlocks)
+          spanBlocks = rangeLockSector - firstSector;
+
+        if (spanBlocks >= 2)
+        {
+          ULONG spanBytes = bytesToWrite + (spanBlocks - 1) * bigBlockSize;
+
+          ulOffset.QuadPart = StorageImpl_GetBigBlockOffset(This->parentStorage, firstSector) +
+                              offsetInBlock;
+          bytesWrittenAt = 0;
+
+          StorageImpl_WriteAt(This->parentStorage,
+               ulOffset,
+               bufferWalker,
+               spanBytes,
+               &bytesWrittenAt);
+
+          bufferWalker  += bytesWrittenAt;
+          size          -= bytesWrittenAt;
+          *bytesWritten += bytesWrittenAt;
+
+          if (bytesWrittenAt != spanBytes)
+            break;
+
+          blockNoInSequence += spanBlocks;
+          offsetInBlock = 0;
+          continue;
+        }
+      }
+    }
 
     hr = BlockChainStream_GetBlockAtOffset(This, blockNoInSequence, &cachedBlock, &blockIndex, size == bytesToWrite);
 
@@ -7704,6 +7991,7 @@ HRESULT BlockChainStream_WriteAt(BlockChainStream* This,
       /* Not in cache, and we're going to write past the end of the block. */
       ulOffset.QuadPart = StorageImpl_GetBigBlockOffset(This->parentStorage, blockIndex) +
                                offsetInBlock;
+      bytesWrittenAt = 0;
 
       StorageImpl_WriteAt(This->parentStorage,
            ulOffset,
@@ -7713,7 +8001,7 @@ HRESULT BlockChainStream_WriteAt(BlockChainStream* This,
     }
     else
     {
-      if (!cachedBlock->read && bytesToWrite != This->parentStorage->bigBlockSize)
+      if (!cachedBlock->read && bytesToWrite != bigBlockSize)
       {
         ULONG read;
         if (FAILED(StorageImpl_ReadBigBlock(This->parentStorage, cachedBlock->sector, cachedBlock->data, &read)) && !read)
