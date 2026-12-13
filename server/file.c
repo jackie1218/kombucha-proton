@@ -262,6 +262,13 @@ static int xattr_fget( int filedes, const char *name, void *value, size_t size )
 #if defined(XATTR_ADDITIONAL_OPTIONS)
     return fgetxattr( filedes, name, value, size, 0, 0 );
 #elif defined(HAVE_SYS_XATTR_H) || defined(HAVE_ATTR_XATTR_H)
+#ifdef __linux__
+    if (flistxattr( filedes, NULL, 0 ) <= 0)
+    {
+        errno = ENODATA;
+        return -1;
+    }
+#endif
     return fgetxattr( filedes, name, value, size );
 #elif defined(HAVE_SYS_EXTATTR_H)
     if (!xattr_valid_namespace( name )) return -1;

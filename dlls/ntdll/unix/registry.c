@@ -183,9 +183,100 @@ static void dump_path( const struct saved_key *key, const struct saved_key *base
     dump_strW( key->name, key->namelen, f, "[]" );
 }
 
-/* dump a value to a text file */
-static char *dump_value( char *data, FILE *f )
+struct reg_save_ctx
 {
+    char  *path_buf;
+    size_t path_len;
+    size_t path_cap;
+    int    path_oom;
+    char  *hex_buf;
+    size_t hex_buf_size;
+};
+
+static void reg_path_reserve( struct reg_save_ctx *ctx, size_t extra )
+{
+    size_t need;
+
+    if (ctx->path_oom) return;
+    need = ctx->path_len + extra;
+    if (need > ctx->path_cap)
+    {
+        size_t new_cap = ctx->path_cap ? ctx->path_cap * 2 : 512;
+        char *new_buf;
+        while (new_cap < need) new_cap *= 2;
+        if ((new_buf = realloc( ctx->path_buf, new_cap )))
+        {
+            ctx->path_buf = new_buf;
+            ctx->path_cap = new_cap;
+        }
+        else
+        {
+            free( ctx->path_buf );
+            ctx->path_buf = NULL;
+            ctx->path_len = 0;
+            ctx->path_cap = 0;
+            ctx->path_oom = 1;
+        }
+    }
+}
+
+static void reg_path_append_escaped( struct reg_save_ctx *ctx, const WCHAR *str, data_size_t len )
+{
+    static const char escapes[32] = ".......abtnvfr.............e....";
+    data_size_t chars = len / sizeof(WCHAR);
+    char *pos;
+
+    reg_path_reserve( ctx, chars * 6 + 4 );
+    if (!ctx->path_buf) return;
+    pos = ctx->path_buf + ctx->path_len;
+
+    for (; chars; str++, chars--)
+    {
+        if (*str > 127)
+        {
+            if (chars > 1 && str[1] < 128 && isxdigit( (char)str[1] ))
+                pos += sprintf( pos, "\\x%04x", *str );
+            else
+                pos += sprintf( pos, "\\x%x", *str );
+            continue;
+        }
+        if (*str < 32)
+        {
+            if (!*str && chars == 1) continue;
+            if (escapes[*str] != '.')
+                pos += sprintf( pos, "\\%c", escapes[*str] );
+            else if (chars > 1 && str[1] >= '0' && str[1] <= '7')
+                pos += sprintf( pos, "\\%03o", *str );
+            else
+                pos += sprintf( pos, "\\%o", *str );
+            continue;
+        }
+        if (*str == '\\' || *str == '[' || *str == ']') *pos++ = '\\';
+        *pos++ = *str;
+    }
+    ctx->path_len = pos - ctx->path_buf;
+}
+
+/* dump a value to a text file */
+static char *dump_value( char *data, FILE *f, struct reg_save_ctx *ctx )
+{
+    static const char hex_lut[513] =
+        "000102030405060708090a0b0c0d0e0f"
+        "101112131415161718191a1b1c1d1e1f"
+        "202122232425262728292a2b2c2d2e2f"
+        "303132333435363738393a3b3c3d3e3f"
+        "404142434445464748494a4b4c4d4e4f"
+        "505152535455565758595a5b5c5d5e5f"
+        "606162636465666768696a6b6c6d6e6f"
+        "707172737475767778797a7b7c7d7e7f"
+        "808182838485868788898a8b8c8d8e8f"
+        "909192939495969798999a9b9c9d9e9f"
+        "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
+        "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf"
+        "d0d1d2d3d4d5d6d7d8d9dadbdcdddedf"
+        "e0e1e2e3e4e5e6e7e8e9eaebecedeeef"
+        "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff";
     unsigned int i, dw;
     int count;
     data_size_t namelen, valuelen;
@@ -224,7 +315,7 @@ static char *dump_value( char *data, FILE *f )
         if (type != REG_SZ) fprintf( f, "str(%x):", type );
         fputc( '\"', f );
         dump_strW( (WCHAR *)valuedata, valuelen, f, "\"\"" );
-        fprintf( f, "\"\n" );
+        fputs( "\"\n", f );
         return data;
 
     case REG_DWORD:
@@ -236,50 +327,96 @@ static char *dump_value( char *data, FILE *f )
 
     if (type == REG_BINARY) count += fprintf( f, "hex:" );
     else count += fprintf( f, "hex(%x):", type );
-    for (i = 0; i < valuelen; i++)
+
+    if (valuelen)
     {
-        count += fprintf( f, "%02x", *((unsigned char *)valuedata + i) );
-        if (i < valuelen-1)
+        char stack_buf[512];
+        char *buf = ctx->hex_buf ? ctx->hex_buf : stack_buf;
+        size_t buf_size = ctx->hex_buf ? ctx->hex_buf_size : sizeof(stack_buf);
+        const unsigned char *bytes = (const unsigned char *)valuedata;
+        char *p = buf;
+        char *end = buf + buf_size - 8;
+
+        for (i = 0; i < valuelen; i++)
         {
-            fputc( ',', f );
-            if (++count > 76)
+            unsigned int b = bytes[i];
+            *p++ = hex_lut[b * 2];
+            *p++ = hex_lut[b * 2 + 1];
+            count += 2;
+            if (i < valuelen - 1)
             {
-                fprintf( f, "\\\n  " );
-                count = 2;
+                *p++ = ',';
+                if (++count > 76)
+                {
+                    *p++ = '\\';
+                    *p++ = '\n';
+                    *p++ = ' ';
+                    *p++ = ' ';
+                    count = 2;
+                }
+            }
+            if (p >= end)
+            {
+                fwrite( buf, 1, p - buf, f );
+                p = buf;
             }
         }
+        *p++ = '\n';
+        fwrite( buf, 1, p - buf, f );
     }
-    fputc( '\n', f );
+    else fputc( '\n', f );
     return data;
 }
 
 /* save a registry key and all its subkeys to a text file */
-static char *save_subkeys( char *data, struct saved_key *parent, struct saved_key *base, FILE *f )
+static char *save_subkeys( char *data, struct saved_key *parent, struct saved_key *base,
+                           FILE *f, struct reg_save_ctx *ctx )
 {
     struct saved_key key;
+    size_t saved_len = ctx->path_len;
     int i;
 
     if (!base) base = &key;
     data = fill_saved_key( &key, parent, data );
 
+    if (parent)
+    {
+        if (saved_len)
+        {
+            reg_path_reserve( ctx, 2 );
+            if (ctx->path_buf)
+            {
+                ctx->path_buf[ctx->path_len++] = '\\';
+                ctx->path_buf[ctx->path_len++] = '\\';
+            }
+        }
+        reg_path_append_escaped( ctx, key.name, key.namelen );
+    }
+
     /* save key if it has either some values or no subkeys, or needs special options */
     /* keys with no values but subkeys are saved implicitly by saving the subkeys */
     if ((key.value_count > 0) || !key.subkey_count || key.classlen || key.is_symlink)
     {
-        fprintf( f, "\n[" );
-        if (parent) dump_path( &key, base, f );
-        fprintf( f, "] %u\n", (unsigned int)((key.modif - SECS_1601_TO_1970 * TICKSPERSEC) / TICKSPERSEC) );
-        fprintf( f, "#time=%x%08x\n", (unsigned int)(key.modif >> 32), (unsigned int)key.modif );
+        fputs( "\n[", f );
+        if (parent)
+        {
+            if (ctx->path_buf) fwrite( ctx->path_buf, 1, ctx->path_len, f );
+            else dump_path( &key, base, f );
+        }
+        fprintf( f, "] %u\n#time=%x%08x\n",
+                 (unsigned int)((key.modif - SECS_1601_TO_1970 * TICKSPERSEC) / TICKSPERSEC),
+                 (unsigned int)(key.modif >> 32), (unsigned int)key.modif );
         if (key.classlen)
         {
-            fprintf( f, "#class=\"" );
+            fputs( "#class=\"", f );
             dump_strW( key.class, key.classlen, f, "\"\"" );
-            fprintf( f, "\"\n" );
+            fputs( "\"\n", f );
         }
         if (key.is_symlink) fputs( "#link\n", f );
-        for (i = 0; i < key.value_count; i++) data = dump_value( data, f );
+        for (i = 0; i < key.value_count; i++) data = dump_value( data, f, ctx );
     }
-    for (i = 0; i < key.subkey_count; i++) data = save_subkeys( data, &key, base, f );
+    for (i = 0; i < key.subkey_count; i++) data = save_subkeys( data, &key, base, f, ctx );
+    if (ctx->path_buf) ctx->path_len = saved_len;
     return data;
 }
 
@@ -288,7 +425,9 @@ static char *save_all_subkeys( char *data, FILE *f )
 {
     /* Output registry format should match server/registry.c:save_all_subkeys(). */
     enum prefix_type prefix_type;
+    struct reg_save_ctx ctx;
     int parent_count;
+    char *ret;
 
     prefix_type = *(int *)data;
     data += sizeof(int);
@@ -296,40 +435,79 @@ static char *save_all_subkeys( char *data, FILE *f )
     parent_count = *(int *)data;
     data += sizeof(int);
 
-    fprintf( f, "WINE REGISTRY Version 2\n" );
-    fprintf( f, ";; All keys relative to " );
+    fputs( "WINE REGISTRY Version 2\n;; All keys relative to ", f );
     data = dump_parents( data, f, parent_count );
-    fprintf( f, "\n" );
+    fputc( '\n', f );
 
     switch (prefix_type)
     {
     case PREFIX_32BIT:
-        fprintf( f, "\n#arch=win32\n" );
+        fputs( "\n#arch=win32\n", f );
         break;
     case PREFIX_64BIT:
-        fprintf( f, "\n#arch=win64\n" );
+        fputs( "\n#arch=win64\n", f );
         break;
     default:
         break;
     }
-    return save_subkeys( data, NULL, NULL, f );
+
+    ctx.path_buf = NULL;
+    ctx.path_len = 0;
+    ctx.path_cap = 0;
+    ctx.path_oom = 0;
+    ctx.hex_buf_size = 65536;
+    ctx.hex_buf = malloc( ctx.hex_buf_size );
+
+    ret = save_subkeys( data, NULL, NULL, f, &ctx );
+
+    free( ctx.path_buf );
+    free( ctx.hex_buf );
+    return ret;
 }
 
 
-static LONG active_reg_notifies;
+static inline void probe_read_mem( const void *ptr, SIZE_T size )
+{
+    volatile const char *p = ptr;
+    char dummy __attribute__((unused));
+    SIZE_T count = size;
+
+    if (!count) return;
+    while (count > 4096)
+    {
+        dummy = *p;
+        p += 4096;
+        count -= 4096;
+    }
+    dummy = p[0];
+    dummy = p[count - 1];
+}
+
+static inline void probe_write_mem( void *ptr, SIZE_T size )
+{
+    char *p = ptr;
+    SIZE_T count = size;
+
+    if (!count) return;
+    while (count > 4096)
+    {
+        __atomic_fetch_or( p, 0, __ATOMIC_RELAXED );
+        p += 4096;
+        count -= 4096;
+    }
+    __atomic_fetch_or( p, 0, __ATOMIC_RELAXED );
+    __atomic_fetch_or( p + count - 1, 0, __ATOMIC_RELAXED );
+}
 
 static void drain_pending_reg_apcs( void )
 {
-    LARGE_INTEGER zero;
+    struct user_apc apc;
 
-    if (__atomic_load_n( &active_reg_notifies, __ATOMIC_RELAXED ) <= 0) return;
-    zero.QuadPart = 0;
-    server_wait( NULL, 0, SELECT_INTERRUPTIBLE, &zero );
+    server_select( NULL, 0, SELECT_INTERRUPTIBLE, 0, NULL, &apc );
 }
 
 static BOOL reg_notify_async_cb( void *user, ULONG_PTR *info, unsigned int *status )
 {
-    __atomic_sub_fetch( &active_reg_notifies, 1, __ATOMIC_RELAXED );
     release_fileio( user );
     *info = 0;
     return TRUE;
@@ -345,29 +523,44 @@ NTSTATUS WINAPI NtCreateKey( HANDLE *key, ACCESS_MASK access, const OBJECT_ATTRI
     data_size_t len;
     struct object_attributes *objattr;
     HANDLE local_key = 0;
+    unsigned char apc_queued = 0;
+    NTSTATUS probe_status = STATUS_SUCCESS;
 
-    if (!key || !virtual_check_buffer_for_write( key, sizeof(*key) ))
-        return STATUS_ACCESS_VIOLATION;
-    if (class)
+    if (!key) return STATUS_ACCESS_VIOLATION;
+    __TRY
     {
-        if (!virtual_check_buffer_for_read( class, sizeof(*class) )) return STATUS_ACCESS_VIOLATION;
-        if (class->Length & 1) return STATUS_INVALID_PARAMETER;
-        if (class->Length && !virtual_check_buffer_for_read( class->Buffer, class->Length ))
-            return STATUS_ACCESS_VIOLATION;
+        probe_write_mem( key, sizeof(*key) );
+        if (class)
+        {
+            probe_read_mem( class, sizeof(*class) );
+            if (class->Length & 1) { probe_status = STATUS_INVALID_PARAMETER; break; }
+            if (class->Length)
+            {
+                if (!class->Buffer) { probe_status = STATUS_ACCESS_VIOLATION; break; }
+                probe_read_mem( class->Buffer, class->Length );
+            }
+        }
+        *key = 0;
+        if (dispos) probe_write_mem( dispos, sizeof(*dispos) );
+        if (!attr) { probe_status = STATUS_ACCESS_VIOLATION; break; }
+        probe_read_mem( attr, sizeof(*attr) );
+        if (attr->Length != sizeof(OBJECT_ATTRIBUTES)) { probe_status = STATUS_INVALID_PARAMETER; break; }
+        if (!attr->ObjectName) { probe_status = STATUS_ACCESS_VIOLATION; break; }
+        probe_read_mem( attr->ObjectName, sizeof(*attr->ObjectName) );
+        if (attr->ObjectName->Length & 1) { probe_status = STATUS_OBJECT_NAME_INVALID; break; }
+        if (attr->ObjectName->Length)
+        {
+            if (!attr->ObjectName->Buffer) { probe_status = STATUS_ACCESS_VIOLATION; break; }
+            probe_read_mem( attr->ObjectName->Buffer, attr->ObjectName->Length );
+        }
     }
+    __EXCEPT
+    {
+        probe_status = STATUS_ACCESS_VIOLATION;
+    }
+    __ENDTRY
+    if (probe_status) return probe_status;
 
-    *key = 0;
-
-    if (dispos && !virtual_check_buffer_for_write( dispos, sizeof(*dispos) ))
-        return STATUS_ACCESS_VIOLATION;
-    if (!attr || !virtual_check_buffer_for_read( attr, sizeof(*attr) ))
-        return STATUS_ACCESS_VIOLATION;
-    if (attr->Length != sizeof(OBJECT_ATTRIBUTES)) return STATUS_INVALID_PARAMETER;
-    if (!attr->ObjectName || !virtual_check_buffer_for_read( attr->ObjectName, sizeof(*attr->ObjectName) ))
-        return STATUS_ACCESS_VIOLATION;
-    if (attr->ObjectName->Length & 1) return STATUS_OBJECT_NAME_INVALID;
-    if (attr->ObjectName->Length && !virtual_check_buffer_for_read( attr->ObjectName->Buffer, attr->ObjectName->Length ))
-        return STATUS_ACCESS_VIOLATION;
     if (options & ~0x1f /* REG_LEGAL_OPTION */) return STATUS_INVALID_PARAMETER;
     if (!attr->ObjectName->Length && !attr->RootDirectory) return STATUS_OBJECT_PATH_SYNTAX_BAD;
     if ((ret = alloc_object_attributes( attr, &objattr, &len ))) return ret;
@@ -384,6 +577,7 @@ NTSTATUS WINAPI NtCreateKey( HANDLE *key, ACCESS_MASK access, const OBJECT_ATTRI
         if (class) wine_server_add_data( req, class->Buffer, class->Length );
         ret = wine_server_call( req );
         local_key = wine_server_ptr_handle( reply->hkey );
+        apc_queued = reply->apc_queued;
     }
     SERVER_END_REQ;
 
@@ -397,7 +591,7 @@ NTSTATUS WINAPI NtCreateKey( HANDLE *key, ACCESS_MASK access, const OBJECT_ATTRI
     {
         *key = local_key;
         if (dispos) *dispos = REG_CREATED_NEW_KEY;
-        drain_pending_reg_apcs();
+        if (apc_queued) drain_pending_reg_apcs();
     }
 
     TRACE( "<- %p\n", *key );
@@ -426,22 +620,34 @@ NTSTATUS WINAPI NtOpenKeyEx( HANDLE *key, ACCESS_MASK access, const OBJECT_ATTRI
 {
     unsigned int ret;
     ULONG attributes;
+    NTSTATUS probe_status = STATUS_SUCCESS;
 
     if (options & ~0x1c /* REG_OPTION_BACKUP_RESTORE | REG_OPTION_OPEN_LINK | REG_OPTION_DONT_VIRTUALIZE */)
         return STATUS_INVALID_PARAMETER_4;
-    if (!key || !virtual_check_buffer_for_write( key, sizeof(*key) ))
-        return STATUS_ACCESS_VIOLATION;
+    if (!key) return STATUS_ACCESS_VIOLATION;
 
-    *key = 0;
-
-    if (!attr || !virtual_check_buffer_for_read( attr, sizeof(*attr) ))
-        return STATUS_ACCESS_VIOLATION;
-    if (attr->Length != sizeof(*attr)) return STATUS_INVALID_PARAMETER;
-    if (!attr->ObjectName || !virtual_check_buffer_for_read( attr->ObjectName, sizeof(*attr->ObjectName) ))
-        return STATUS_ACCESS_VIOLATION;
-    if (attr->ObjectName->Length & 1) return STATUS_OBJECT_NAME_INVALID;
-    if (attr->ObjectName->Length && !virtual_check_buffer_for_read( attr->ObjectName->Buffer, attr->ObjectName->Length ))
-        return STATUS_ACCESS_VIOLATION;
+    __TRY
+    {
+        probe_write_mem( key, sizeof(*key) );
+        *key = 0;
+        if (!attr) { probe_status = STATUS_ACCESS_VIOLATION; break; }
+        probe_read_mem( attr, sizeof(*attr) );
+        if (attr->Length != sizeof(*attr)) { probe_status = STATUS_INVALID_PARAMETER; break; }
+        if (!attr->ObjectName) { probe_status = STATUS_ACCESS_VIOLATION; break; }
+        probe_read_mem( attr->ObjectName, sizeof(*attr->ObjectName) );
+        if (attr->ObjectName->Length & 1) { probe_status = STATUS_OBJECT_NAME_INVALID; break; }
+        if (attr->ObjectName->Length)
+        {
+            if (!attr->ObjectName->Buffer) { probe_status = STATUS_ACCESS_VIOLATION; break; }
+            probe_read_mem( attr->ObjectName->Buffer, attr->ObjectName->Length );
+        }
+    }
+    __EXCEPT
+    {
+        probe_status = STATUS_ACCESS_VIOLATION;
+    }
+    __ENDTRY
+    if (probe_status) return probe_status;
 
     TRACE( "(%p,%s,%x,%p)\n", attr->RootDirectory, debugstr_us(attr->ObjectName), access, key );
 
@@ -498,6 +704,7 @@ NTSTATUS WINAPI NtOpenKeyTransacted( HANDLE *key, ACCESS_MASK access, const OBJE
 NTSTATUS WINAPI NtDeleteKey( HANDLE key )
 {
     unsigned int ret;
+    unsigned char apc_queued = 0;
 
     TRACE( "(%p)\n", key );
 
@@ -505,9 +712,10 @@ NTSTATUS WINAPI NtDeleteKey( HANDLE key )
     {
         req->hkey = wine_server_obj_handle( key );
         ret = wine_server_call( req );
+        apc_queued = reply->apc_queued;
     }
     SERVER_END_REQ;
-    if (!ret) drain_pending_reg_apcs();
+    if (!ret && apc_queued) drain_pending_reg_apcs();
     return ret;
 }
 
@@ -518,6 +726,7 @@ NTSTATUS WINAPI NtDeleteKey( HANDLE key )
 NTSTATUS WINAPI NtRenameKey( HANDLE key, UNICODE_STRING *name )
 {
     unsigned int ret;
+    unsigned char apc_queued = 0;
 
     TRACE( "(%p %s)\n", key, debugstr_us(name) );
 
@@ -529,9 +738,10 @@ NTSTATUS WINAPI NtRenameKey( HANDLE key, UNICODE_STRING *name )
         req->hkey = wine_server_obj_handle( key );
         wine_server_add_data( req, name->Buffer, name->Length );
         ret = wine_server_call( req );
+        apc_queued = reply->apc_queued;
     }
     SERVER_END_REQ;
-    if (!ret) drain_pending_reg_apcs();
+    if (!ret && apc_queued) drain_pending_reg_apcs();
     return ret;
 }
 
@@ -548,6 +758,7 @@ static NTSTATUS enumerate_key( HANDLE handle, BOOL is_query, ULONG index, KEY_IN
     unsigned int ret;
     void *data_ptr = NULL;
     size_t fixed_size;
+    NTSTATUS probe_status = STATUS_SUCCESS;
 
     if (is_query)
     {
@@ -559,11 +770,6 @@ static NTSTATUS enumerate_key( HANDLE handle, BOOL is_query, ULONG index, KEY_IN
         if ((int)info_class < 0 || info_class > KeyFullInformation)
             return STATUS_INVALID_PARAMETER;
     }
-
-    if (!result_len || !virtual_check_buffer_for_write( result_len, sizeof(*result_len) ))
-        return STATUS_ACCESS_VIOLATION;
-    if (length && (!info || !virtual_check_buffer_for_write( info, length )))
-        return STATUS_ACCESS_VIOLATION;
 
     switch (info_class)
     {
@@ -579,6 +785,19 @@ static NTSTATUS enumerate_key( HANDLE handle, BOOL is_query, ULONG index, KEY_IN
     default:
         return STATUS_INVALID_PARAMETER;
     }
+
+    if (!result_len || (length && !info)) return STATUS_ACCESS_VIOLATION;
+    __TRY
+    {
+        probe_write_mem( result_len, sizeof(*result_len) );
+        if (length) probe_write_mem( info, length );
+    }
+    __EXCEPT
+    {
+        probe_status = STATUS_ACCESS_VIOLATION;
+    }
+    __ENDTRY
+    if (probe_status) return probe_status;
 
     SERVER_START_REQ( enum_key )
     {
@@ -845,6 +1064,7 @@ NTSTATUS WINAPI NtEnumerateValueKey( HANDLE handle, ULONG index, KEY_VALUE_INFOR
     unsigned int ret;
     void *ptr;
     size_t fixed_size;
+    NTSTATUS probe_status = STATUS_SUCCESS;
 
     TRACE( "(%p,%u,%d,%p,%d)\n", handle, index, info_class, info, length );
 
@@ -857,10 +1077,18 @@ NTSTATUS WINAPI NtEnumerateValueKey( HANDLE handle, ULONG index, KEY_VALUE_INFOR
     default:
         return STATUS_INVALID_PARAMETER;
     }
-    if (!result_len || !virtual_check_buffer_for_write( result_len, sizeof(*result_len) ))
-        return STATUS_ACCESS_VIOLATION;
-    if (length && (!info || !virtual_check_buffer_for_write( info, length )))
-        return STATUS_ACCESS_VIOLATION;
+    if (!result_len || (length && !info)) return STATUS_ACCESS_VIOLATION;
+    __TRY
+    {
+        probe_write_mem( result_len, sizeof(*result_len) );
+        if (length) probe_write_mem( info, length );
+    }
+    __EXCEPT
+    {
+        probe_status = STATUS_ACCESS_VIOLATION;
+    }
+    __ENDTRY
+    if (probe_status) return probe_status;
 
     ptr = (char *)info + fixed_size;
 
@@ -899,56 +1127,67 @@ NTSTATUS WINAPI NtQueryValueKey( HANDLE handle, const UNICODE_STRING *name,
 {
     unsigned int ret;
     UCHAR *data_ptr = NULL;
-    unsigned int fixed_size, min_size;
+    unsigned int fixed_size = 0, min_size = 0;
+    NTSTATUS probe_status = STATUS_SUCCESS;
 
     TRACE( "(%p,%s,%d,%p,%d)\n", handle, debugstr_us(name), info_class, info, length );
 
-    if (!name || !virtual_check_buffer_for_read( name, sizeof(*name) ))
-        return STATUS_ACCESS_VIOLATION;
-    if (name->Length & 1) return STATUS_OBJECT_NAME_INVALID;
-    if (name->Length && !virtual_check_buffer_for_read( name->Buffer, name->Length ))
-        return STATUS_ACCESS_VIOLATION;
-    if (!result_len || !virtual_check_buffer_for_write( result_len, sizeof(*result_len) ))
-        return STATUS_ACCESS_VIOLATION;
-    if (length && (!info || !virtual_check_buffer_for_write( info, length )))
-        return STATUS_ACCESS_VIOLATION;
+    if (!name || !result_len || (length && !info)) return STATUS_ACCESS_VIOLATION;
 
-    if (name->Length > MAX_VALUE_LENGTH) return STATUS_OBJECT_NAME_NOT_FOUND;
-
-    /* compute the length we want to retrieve (do NOT touch caller's info before server call!) */
-    switch (info_class)
+    __TRY
     {
-    case KeyValueBasicInformation:
-        min_size = FIELD_OFFSET( KEY_VALUE_BASIC_INFORMATION, Name );
-        fixed_size = min_size + name->Length;
-        data_ptr = NULL;
-        break;
+        probe_read_mem( name, sizeof(*name) );
+        if (name->Length & 1) { probe_status = STATUS_OBJECT_NAME_INVALID; break; }
+        if (name->Length)
+        {
+            if (!name->Buffer) { probe_status = STATUS_ACCESS_VIOLATION; break; }
+            probe_read_mem( name->Buffer, name->Length );
+        }
+        probe_write_mem( result_len, sizeof(*result_len) );
+        if (length) probe_write_mem( info, length );
+        if (name->Length > MAX_VALUE_LENGTH) { probe_status = STATUS_OBJECT_NAME_NOT_FOUND; break; }
+        /* compute the length we want to retrieve (do NOT touch caller's info before server call!) */
+        switch (info_class)
+        {
+        case KeyValueBasicInformation:
+            min_size = FIELD_OFFSET( KEY_VALUE_BASIC_INFORMATION, Name );
+            fixed_size = min_size + name->Length;
+            data_ptr = NULL;
+            break;
 
-    case KeyValueFullInformation:
-        min_size = FIELD_OFFSET( KEY_VALUE_FULL_INFORMATION, Name );
-        fixed_size = min_size + name->Length;
-        data_ptr = (UCHAR *)info + fixed_size;
-        break;
+        case KeyValueFullInformation:
+            min_size = FIELD_OFFSET( KEY_VALUE_FULL_INFORMATION, Name );
+            fixed_size = min_size + name->Length;
+            data_ptr = (UCHAR *)info + fixed_size;
+            break;
 
-    case KeyValueFullInformationAlign64:
-        min_size = FIELD_OFFSET( KEY_VALUE_FULL_INFORMATION, Name );
-        fixed_size = (min_size + name->Length + 7) & ~7;
-        data_ptr = (UCHAR *)info + fixed_size;
-        break;
+        case KeyValueFullInformationAlign64:
+            min_size = FIELD_OFFSET( KEY_VALUE_FULL_INFORMATION, Name );
+            fixed_size = (min_size + name->Length + 7) & ~7;
+            data_ptr = (UCHAR *)info + fixed_size;
+            break;
 
-    case KeyValuePartialInformation:
-        min_size = fixed_size = FIELD_OFFSET( KEY_VALUE_PARTIAL_INFORMATION, Data );
-        data_ptr = (UCHAR *)info + fixed_size;
-        break;
+        case KeyValuePartialInformation:
+            min_size = fixed_size = FIELD_OFFSET( KEY_VALUE_PARTIAL_INFORMATION, Data );
+            data_ptr = (UCHAR *)info + fixed_size;
+            break;
 
-    case KeyValuePartialInformationAlign64:
-        min_size = fixed_size = FIELD_OFFSET( KEY_VALUE_PARTIAL_INFORMATION_ALIGN64, Data );
-        data_ptr = (UCHAR *)info + fixed_size;
-        break;
+        case KeyValuePartialInformationAlign64:
+            min_size = fixed_size = FIELD_OFFSET( KEY_VALUE_PARTIAL_INFORMATION_ALIGN64, Data );
+            data_ptr = (UCHAR *)info + fixed_size;
+            break;
 
-    default:
-        return STATUS_INVALID_PARAMETER;
+        default:
+            probe_status = STATUS_INVALID_PARAMETER;
+            break;
+        }
     }
+    __EXCEPT
+    {
+        probe_status = STATUS_ACCESS_VIOLATION;
+    }
+    __ENDTRY
+    if (probe_status) return probe_status;
 
     SERVER_START_REQ( get_key_value )
     {
@@ -996,23 +1235,38 @@ NTSTATUS WINAPI NtQueryValueKey( HANDLE handle, const UNICODE_STRING *name,
 NTSTATUS WINAPI NtQueryMultipleValueKey( HANDLE key, KEY_MULTIPLE_VALUE_INFORMATION *info,
                                          ULONG count, void *buffer, ULONG *length, ULONG *retlen )
 {
-    ULONG i, buf_len;
+    ULONG i, buf_len = 0;
     ULONGLONG offset = 0;
     BOOL overflow = FALSE;
     NTSTATUS ret = STATUS_SUCCESS;
+    NTSTATUS probe_status = STATUS_SUCCESS;
 
     TRACE( "(%p,%p,0x%08x,%p,%p,%p)\n", key, info, count, buffer, length, retlen );
 
     if (count > 0x10000) return STATUS_INVALID_PARAMETER;
-    if (!length || !virtual_check_buffer_for_write( length, sizeof(*length) ))
-        return STATUS_ACCESS_VIOLATION;
-    if (retlen && !virtual_check_buffer_for_write( retlen, sizeof(*retlen) ))
-        return STATUS_ACCESS_VIOLATION;
-    buf_len = *length;
-    if (count && (!info || !virtual_check_buffer_for_write( info, count * sizeof(*info) )))
-        return STATUS_ACCESS_VIOLATION;
-    if (buf_len && (!buffer || !virtual_check_buffer_for_write( buffer, buf_len )))
-        return STATUS_ACCESS_VIOLATION;
+    if (!length) return STATUS_ACCESS_VIOLATION;
+    __TRY
+    {
+        probe_write_mem( length, sizeof(*length) );
+        if (retlen) probe_write_mem( retlen, sizeof(*retlen) );
+        buf_len = *length;
+        if (count)
+        {
+            if (!info) { probe_status = STATUS_ACCESS_VIOLATION; break; }
+            probe_write_mem( info, count * sizeof(*info) );
+        }
+        if (buf_len)
+        {
+            if (!buffer) { probe_status = STATUS_ACCESS_VIOLATION; break; }
+            probe_write_mem( buffer, buf_len );
+        }
+    }
+    __EXCEPT
+    {
+        probe_status = STATUS_ACCESS_VIOLATION;
+    }
+    __ENDTRY
+    if (probe_status) return probe_status;
 
     if (!count)
     {
@@ -1036,11 +1290,24 @@ NTSTATUS WINAPI NtQueryMultipleValueKey( HANDLE key, KEY_MULTIPLE_VALUE_INFORMAT
         void *dest = NULL;
         ULONG avail = 0;
 
-        if (!vname || !virtual_check_buffer_for_read( vname, sizeof(*vname) ))
-            return STATUS_ACCESS_VIOLATION;
-        if (vname->Length & 1) return STATUS_OBJECT_NAME_INVALID;
-        if (vname->Length && !virtual_check_buffer_for_read( vname->Buffer, vname->Length ))
-            return STATUS_ACCESS_VIOLATION;
+        if (!vname) return STATUS_ACCESS_VIOLATION;
+        probe_status = STATUS_SUCCESS;
+        __TRY
+        {
+            probe_read_mem( vname, sizeof(*vname) );
+            if (vname->Length & 1) { probe_status = STATUS_OBJECT_NAME_INVALID; break; }
+            if (vname->Length)
+            {
+                if (!vname->Buffer) { probe_status = STATUS_ACCESS_VIOLATION; break; }
+                probe_read_mem( vname->Buffer, vname->Length );
+            }
+        }
+        __EXCEPT
+        {
+            probe_status = STATUS_ACCESS_VIOLATION;
+        }
+        __ENDTRY
+        if (probe_status) return probe_status;
         if (vname->Length > MAX_VALUE_LENGTH) return STATUS_OBJECT_NAME_NOT_FOUND;
 
         if (aligned_off > 0xffffffffULL) return STATUS_BUFFER_OVERFLOW;
@@ -1090,6 +1357,7 @@ NTSTATUS WINAPI NtSetValueKey( HANDLE key, const UNICODE_STRING *name, ULONG ind
                                ULONG type, const void *data, ULONG count )
 {
     unsigned int ret;
+    unsigned char apc_queued = 0;
 
     TRACE( "(%p,%s,%d,%p,%d)\n", key, debugstr_us(name), type, data, count );
 
@@ -1103,9 +1371,10 @@ NTSTATUS WINAPI NtSetValueKey( HANDLE key, const UNICODE_STRING *name, ULONG ind
         wine_server_add_data( req, name->Buffer, name->Length );
         wine_server_add_data( req, data, count );
         ret = wine_server_call( req );
+        apc_queued = reply->apc_queued;
     }
     SERVER_END_REQ;
-    if (!ret) drain_pending_reg_apcs();
+    if (!ret && apc_queued) drain_pending_reg_apcs();
     return ret;
 }
 
@@ -1116,6 +1385,7 @@ NTSTATUS WINAPI NtSetValueKey( HANDLE key, const UNICODE_STRING *name, ULONG ind
 NTSTATUS WINAPI NtDeleteValueKey( HANDLE key, const UNICODE_STRING *name )
 {
     unsigned int ret;
+    unsigned char apc_queued = 0;
 
     TRACE( "(%p,%s)\n", key, debugstr_us(name) );
 
@@ -1126,9 +1396,10 @@ NTSTATUS WINAPI NtDeleteValueKey( HANDLE key, const UNICODE_STRING *name )
         req->hkey = wine_server_obj_handle( key );
         wine_server_add_data( req, name->Buffer, name->Length );
         ret = wine_server_call( req );
+        apc_queued = reply->apc_queued;
     }
     SERVER_END_REQ;
-    if (!ret) drain_pending_reg_apcs();
+    if (!ret && apc_queued) drain_pending_reg_apcs();
     return ret;
 }
 
@@ -1190,7 +1461,6 @@ NTSTATUS WINAPI NtNotifyChangeMultipleKeys( HANDLE key, ULONG count, OBJECT_ATTR
     {
         if (ret == STATUS_PENDING)
         {
-            __atomic_add_fetch( &active_reg_notifies, 1, __ATOMIC_RELAXED );
             io->Status = STATUS_PENDING;
             io->Information = 0;
         }
@@ -1304,6 +1574,7 @@ save:
         close( fd );
         goto done;
     }
+    setvbuf( f, NULL, _IOFBF, 65536 );
 
     *data = save_all_subkeys( *data, f );
 
@@ -1334,14 +1605,32 @@ NTSTATUS WINAPI NtFlushKey( HANDLE key )
 
     TRACE( "key=%p\n", key );
 
+    /* Fast path: check if key is dirty before acquiring cross-process flush mutex */
+    SERVER_START_REQ( flush_key )
+    {
+        req->hkey = wine_server_obj_handle( key );
+        ret = wine_server_call( req );
+        size = reply->total;
+        branch_count = reply->branch_count;
+    }
+    SERVER_END_REQ;
+    if (ret != STATUS_BUFFER_TOO_SMALL) return ret;
+
     mutex = get_key_flush_mutex();
+
+    if (size && !(data = malloc( size )))
+    {
+        ERR( "No memory.\n" );
+        ret = STATUS_NO_MEMORY;
+        goto done;
+    }
 
     while (1)
     {
         SERVER_START_REQ( flush_key )
         {
             req->hkey = wine_server_obj_handle( key );
-            if (size) wine_server_set_reply( req, data, size );
+            if (size && data) wine_server_set_reply( req, data, size );
             ret = wine_server_call( req );
             size = reply->total;
             branch_count = reply->branch_count;
@@ -1545,6 +1834,7 @@ NTSTATUS WINAPI NtSaveKey( HANDLE key, HANDLE file )
         ret = errno_to_status( errno );
         goto done;
     }
+    setvbuf( f, NULL, _IOFBF, 65536 );
     save_all_subkeys( data, f );
     if (fclose(f)) ret = errno_to_status( errno );
 

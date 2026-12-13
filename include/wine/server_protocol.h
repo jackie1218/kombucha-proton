@@ -1073,6 +1073,8 @@ typedef volatile struct
 typedef volatile struct
 {
     struct user_entry user_entries[MAX_USER_HANDLES];
+    unsigned int active_file_locks;
+    unsigned int active_delete_pending;
 } session_shm_t;
 
 
@@ -2632,7 +2634,8 @@ struct create_key_reply
 {
     struct reply_header __header;
     obj_handle_t hkey;
-    char __pad_12[4];
+    unsigned char apc_queued;
+    char __pad_13[3];
 };
 
 
@@ -2661,6 +2664,8 @@ struct delete_key_request
 struct delete_key_reply
 {
     struct reply_header __header;
+    unsigned char apc_queued;
+    char __pad_9[7];
 };
 
 
@@ -2752,6 +2757,8 @@ struct set_key_value_request
 struct set_key_value_reply
 {
     struct reply_header __header;
+    unsigned char apc_queued;
+    char __pad_9[7];
 };
 
 
@@ -2801,6 +2808,8 @@ struct delete_key_value_request
 struct delete_key_value_reply
 {
     struct reply_header __header;
+    unsigned char apc_queued;
+    char __pad_9[7];
 };
 
 
@@ -2901,6 +2910,8 @@ struct rename_key_request
 struct rename_key_reply
 {
     struct reply_header __header;
+    unsigned char apc_queued;
+    char __pad_9[7];
 };
 
 
@@ -7764,6 +7775,6 @@ union generic_reply
     struct alert_thread_reply alert_thread_reply;
 };
 
-#define SERVER_PROTOCOL_VERSION 931
+#define SERVER_PROTOCOL_VERSION 932
 
 #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
