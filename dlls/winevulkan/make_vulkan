@@ -2950,10 +2950,31 @@ class VkGenerator(object):
 
             # We support all Core functions except for VK_KHR_display* APIs.
             # Create stubs for unsupported Core functions.
+            local_vk_specs = {
+                "vkCreateDisplayModeKHR": "@ stdcall vkCreateDisplayModeKHR(ptr int64 ptr ptr ptr)\n",
+                "vkCreateDisplayPlaneSurfaceKHR": "@ stdcall vkCreateDisplayPlaneSurfaceKHR(ptr ptr ptr ptr)\n",
+                "vkCreateSharedSwapchainsKHR": "@ stdcall vkCreateSharedSwapchainsKHR(ptr long ptr ptr ptr)\n",
+                "vkGetDisplayModePropertiesKHR": "@ stdcall vkGetDisplayModePropertiesKHR(ptr int64 ptr ptr)\n",
+                "vkGetDisplayPlaneCapabilitiesKHR": "@ stdcall vkGetDisplayPlaneCapabilitiesKHR(ptr int64 long ptr)\n",
+                "vkGetDisplayPlaneSupportedDisplaysKHR": "@ stdcall vkGetDisplayPlaneSupportedDisplaysKHR(ptr long ptr ptr)\n",
+                "vkGetPhysicalDeviceDisplayPlanePropertiesKHR": "@ stdcall vkGetPhysicalDeviceDisplayPlanePropertiesKHR(ptr ptr ptr)\n",
+                "vkGetPhysicalDeviceDisplayPropertiesKHR": "@ stdcall vkGetPhysicalDeviceDisplayPropertiesKHR(ptr ptr ptr)\n",
+            }
             if func.is_required():
                 f.write(func.spec(symbol="winevulkan." + func.name))
+            elif func.name in local_vk_specs:
+                f.write(local_vk_specs[func.name])
             else:
                 f.write("@ stub {0}\n".format(func.name))
+
+        for extra_spec in (
+            "@ stdcall vkCreateHeadlessSurfaceEXT(ptr ptr ptr ptr)\n",
+            "@ stdcall vkGetDisplayModeProperties2KHR(ptr int64 ptr ptr)\n",
+            "@ stdcall vkGetDisplayPlaneCapabilities2KHR(ptr ptr ptr)\n",
+            "@ stdcall vkGetPhysicalDeviceDisplayPlaneProperties2KHR(ptr ptr ptr)\n",
+            "@ stdcall vkGetPhysicalDeviceDisplayProperties2KHR(ptr ptr ptr)\n",
+        ):
+            f.write(extra_spec)
 
 
 class VkRegistry(object):
