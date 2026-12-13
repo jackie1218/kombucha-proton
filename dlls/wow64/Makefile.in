@@ -5,6 +5,7 @@ IMPORTS   = ntdll
 EXTRADLLFLAGS = -nodefaultlibs
 
 SOURCES = \
+	compat.c \
 	file.c \
 	process.c \
 	registry.c \

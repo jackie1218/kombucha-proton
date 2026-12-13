@@ -822,3 +822,6 @@ interface IMFDXGIDeviceManager : IUnknown
     HRESULT TestDevice([in] HANDLE device);
     HRESULT UnlockDevice([in] HANDLE device, [in] BOOL state);
 }
+
+cpp_quote("STDAPI MFSerializeAttributesToStream(IMFAttributes *, DWORD, IStream *);")
+cpp_quote("STDAPI MFDeserializeAttributesFromStream(IMFAttributes *, DWORD, IStream *);")

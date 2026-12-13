@@ -2547,3 +2547,193 @@ WCHAR * WINAPI RtlIpv6AddressToStringW(const IN6_ADDR *address, WCHAR *str)
         return str;
     return str + size - 1;
 }
+
+
+/**************************************************************************
+ *      RtlUnicodeStringToCountedOemString   (NTDLL.@)
+ */
+NTSTATUS WINAPI RtlUnicodeStringToCountedOemString( OEM_STRING *oem, const UNICODE_STRING *uni, BOOLEAN allocate )
+{
+    NTSTATUS status;
+    ULONG len;
+
+    if (!oem || !uni) return STATUS_INVALID_PARAMETER;
+    len = RtlUnicodeStringToOemSize( uni );
+    if (len > 0) len--; /* counted OEM string excludes trailing NUL */
+    if (len > 0xffff) return STATUS_BUFFER_OVERFLOW;
+
+    if (allocate)
+    {
+        oem->MaximumLength = (USHORT)len;
+        if (!(oem->Buffer = RtlAllocateHeap( GetProcessHeap(), 0, len ? len : 1 )))
+            return STATUS_NO_MEMORY;
+    }
+    else if (len > oem->MaximumLength)
+    {
+        return STATUS_BUFFER_OVERFLOW;
+    }
+
+    oem->Length = (USHORT)len;
+    if (!len) return STATUS_SUCCESS;
+
+    status = RtlUnicodeToOemN( oem->Buffer, oem->MaximumLength, &len, uni->Buffer, uni->Length );
+    if (status && allocate)
+    {
+        RtlFreeHeap( GetProcessHeap(), 0, oem->Buffer );
+        oem->Buffer = NULL;
+    }
+    else
+    {
+        oem->Length = (USHORT)len;
+    }
+    return status;
+}
+
+
+/**************************************************************************
+ *      RtlConsoleMultiByteToUnicodeN   (NTDLL.@)
+ */
+NTSTATUS WINAPI RtlConsoleMultiByteToUnicodeN( WCHAR *dst, ULONG dstlen, ULONG *reslen,
+                                               const char *src, ULONG srclen, ULONG *unknown )
+{
+    if (unknown) *unknown = 0;
+    return RtlMultiByteToUnicodeN( dst, dstlen, reslen, src, srclen );
+}
+
+
+/**************************************************************************
+ *      RtlFindUnicodeSubstring   (NTDLL.@)
+ */
+const WCHAR * WINAPI RtlFindUnicodeSubstring( const UNICODE_STRING *str, const UNICODE_STRING *sub,
+                                              BOOLEAN case_insensitive )
+{
+    USHORT str_chars, sub_chars, i;
+
+    if (!str || !sub || !str->Buffer || !sub->Buffer) return NULL;
+    str_chars = str->Length / sizeof(WCHAR);
+    sub_chars = sub->Length / sizeof(WCHAR);
+    if (!sub_chars) return str->Buffer;
+    if (sub_chars > str_chars) return NULL;
+
+    for (i = 0; i <= str_chars - sub_chars; i++)
+    {
+        UNICODE_STRING slice;
+        slice.Buffer = str->Buffer + i;
+        slice.Length = sub->Length;
+        slice.MaximumLength = sub->Length;
+        if (RtlEqualUnicodeString( &slice, sub, case_insensitive ))
+            return str->Buffer + i;
+    }
+    return NULL;
+}
+
+
+/**************************************************************************
+ *      RtlFreeUTF8String   (NTDLL.@)
+ */
+void WINAPI RtlFreeUTF8String( STRING *str )
+{
+    RtlFreeAnsiString( str );
+}
+
+
+typedef struct _GENERATE_NAME_CONTEXT_LOCAL
+{
+    USHORT Checksum;
+    BOOLEAN ChecksumInserted;
+    UCHAR NameLength;
+    WCHAR NameBuffer[8];
+    ULONG ExtensionLength;
+    WCHAR ExtensionBuffer[4];
+    ULONG LastIndexValue;
+} GENERATE_NAME_CONTEXT_LOCAL;
+
+static BOOLEAN is_valid_8dot3_char( WCHAR ch )
+{
+    if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) return TRUE;
+    switch (ch)
+    {
+    case '$': case '%': case '\'': case '-': case '_': case '@':
+    case '~': case '`': case '!': case '(': case ')': case '{':
+    case '}': case '^': case '#': case '&':
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+/**************************************************************************
+ *      RtlGenerate8dot3Name   (NTDLL.@)
+ */
+void WINAPI RtlGenerate8dot3Name( const UNICODE_STRING *name, BOOLEAN allow_extended,
+                                  void *context_ptr, UNICODE_STRING *name8dot3 )
+{
+    GENERATE_NAME_CONTEXT_LOCAL *ctx = context_ptr;
+    WCHAR base[8], ext[4], digits[12];
+    ULONG base_len = 0, ext_len = 0, digit_len = 0, idx, i, len, last_dot;
+    USHORT out_pos = 0;
+
+    TRACE( "(%s, %u, %p, %p)\n", debugstr_us(name), allow_extended, context_ptr, name8dot3 );
+
+    if (!name || !name->Buffer || !ctx || !name8dot3 || !name8dot3->Buffer)
+        return;
+
+    len = name->Length / sizeof(WCHAR);
+    last_dot = len;
+    for (i = len; i > 0; i--)
+    {
+        if (name->Buffer[i - 1] == '.')
+        {
+            last_dot = i - 1;
+            break;
+        }
+    }
+
+    for (i = 0; i < last_dot && base_len < 6; i++)
+    {
+        WCHAR ch = RtlUpcaseUnicodeChar( name->Buffer[i] );
+        if (ch == ' ' || ch == '.') continue;
+        if (!is_valid_8dot3_char( ch ) && !(allow_extended && ch >= 0x80)) ch = '_';
+        base[base_len++] = ch;
+    }
+    if (!base_len) base[base_len++] = '_';
+
+    if (last_dot < len)
+    {
+        for (i = last_dot + 1; i < len && ext_len < 3; i++)
+        {
+            WCHAR ch = RtlUpcaseUnicodeChar( name->Buffer[i] );
+            if (ch == ' ' || ch == '.') continue;
+            if (!is_valid_8dot3_char( ch ) && !(allow_extended && ch >= 0x80)) ch = '_';
+            ext[ext_len++] = ch;
+        }
+    }
+
+    ctx->LastIndexValue++;
+    idx = ctx->LastIndexValue;
+    while (idx > 0 && digit_len < ARRAY_SIZE(digits))
+    {
+        digits[digit_len++] = (WCHAR)('0' + (idx % 10));
+        idx /= 10;
+    }
+    if (!digit_len) digits[digit_len++] = '1';
+
+    if (base_len + 1 + digit_len > 8)
+        base_len = (1 + digit_len < 8) ? (8 - 1 - digit_len) : 1;
+
+    for (i = 0; i < base_len && (out_pos + 1) * sizeof(WCHAR) <= name8dot3->MaximumLength; i++)
+        name8dot3->Buffer[out_pos++] = base[i];
+    if ((out_pos + 1) * sizeof(WCHAR) <= name8dot3->MaximumLength)
+        name8dot3->Buffer[out_pos++] = '~';
+    for (i = digit_len; i > 0 && (out_pos + 1) * sizeof(WCHAR) <= name8dot3->MaximumLength; i--)
+        name8dot3->Buffer[out_pos++] = digits[i - 1];
+
+    if (ext_len && (out_pos + 1) * sizeof(WCHAR) <= name8dot3->MaximumLength)
+    {
+        name8dot3->Buffer[out_pos++] = '.';
+        for (i = 0; i < ext_len && (out_pos + 1) * sizeof(WCHAR) <= name8dot3->MaximumLength; i++)
+            name8dot3->Buffer[out_pos++] = ext[i];
+    }
+
+    name8dot3->Length = out_pos * sizeof(WCHAR);
+}

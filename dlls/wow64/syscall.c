@@ -1717,3 +1717,538 @@ NTSTATUS WINAPI Wow64RaiseException( int code, EXCEPTION_RECORD *rec )
 
     return STATUS_SUCCESS;
 }
+
+
+/**********************************************************************
+ *           wow64_NtAlpcCancelMessage
+ */
+NTSTATUS WINAPI wow64_NtAlpcCancelMessage( UINT *args )
+{
+    HANDLE port = get_handle( &args );
+    ULONG flags = get_ulong( &args );
+    void *context = get_ptr( &args );
+
+    return NtAlpcCancelMessage( port, flags, context );
+}
+
+
+/**********************************************************************
+ *           wow64_NtAlpcConnectPortEx
+ */
+NTSTATUS WINAPI wow64_NtAlpcConnectPortEx( UINT *args )
+{
+    ULONG *handle_ptr = get_ptr( &args );
+    OBJECT_ATTRIBUTES32 *conn32 = get_ptr( &args );
+    OBJECT_ATTRIBUTES32 *obj32 = get_ptr( &args );
+    ALPC_PORT_ATTRIBUTES32 *port_attr32 = get_ptr( &args );
+    ULONG flags = get_ulong( &args );
+    SECURITY_DESCRIPTOR *sd32 = get_ptr( &args );
+    void *connect_msg = get_ptr( &args );
+    ULONG *msg_size32 = get_ptr( &args );
+    void *out_attr = get_ptr( &args );
+    void *in_attr = get_ptr( &args );
+    LARGE_INTEGER *timeout = get_ptr( &args );
+
+    struct object_attr64 conn, obj;
+    ALPC_PORT_ATTRIBUTES port_attr;
+    SECURITY_DESCRIPTOR sd;
+    HANDLE handle = 0;
+    SIZE_T msg_size = 0;
+    NTSTATUS status;
+
+    status = NtAlpcConnectPortEx( &handle, objattr_32to64( &conn, conn32 ), objattr_32to64( &obj, obj32 ),
+                                  alpc_port_attributes_32to64( &port_attr, port_attr32 ), flags,
+                                  secdesc_32to64( &sd, sd32 ), connect_msg, size_32to64( &msg_size, msg_size32 ),
+                                  out_attr, in_attr, timeout );
+    put_handle( handle_ptr, handle );
+    put_size( msg_size32, msg_size );
+    return status;
+}
+
+
+/**********************************************************************
+ *           wow64_NtAlpcCreatePortSection
+ */
+NTSTATUS WINAPI wow64_NtAlpcCreatePortSection( UINT *args )
+{
+    HANDLE port = get_handle( &args );
+    ULONG flags = get_ulong( &args );
+    HANDLE section = get_handle( &args );
+    SIZE_T section_size = get_ulong( &args );
+    ULONG *alpc_sec32 = get_ptr( &args );
+    ULONG *actual32 = get_ptr( &args );
+
+    HANDLE alpc_sec = 0;
+    SIZE_T actual = 0;
+    NTSTATUS status;
+
+    status = NtAlpcCreatePortSection( port, flags, section, section_size, &alpc_sec, actual32 ? &actual : NULL );
+    put_handle( alpc_sec32, alpc_sec );
+    put_size( actual32, actual );
+    return status;
+}
+
+
+/**********************************************************************
+ *           wow64_NtAlpcCreateResourceReserve
+ */
+NTSTATUS WINAPI wow64_NtAlpcCreateResourceReserve( UINT *args )
+{
+    HANDLE port = get_handle( &args );
+    ULONG flags = get_ulong( &args );
+    SIZE_T msg_size = get_ulong( &args );
+    ULONG *res32 = get_ptr( &args );
+
+    HANDLE res = 0;
+    NTSTATUS status;
+
+    status = NtAlpcCreateResourceReserve( port, flags, msg_size, &res );
+    put_handle( res32, res );
+    return status;
+}
+
+
+/**********************************************************************
+ *           wow64_NtAlpcCreateSectionView
+ */
+NTSTATUS WINAPI wow64_NtAlpcCreateSectionView( UINT *args )
+{
+    HANDLE port = get_handle( &args );
+    ULONG flags = get_ulong( &args );
+    void *view_attr = get_ptr( &args );
+
+    return NtAlpcCreateSectionView( port, flags, view_attr );
+}
+
+
+/**********************************************************************
+ *           wow64_NtAlpcCreateSecurityContext
+ */
+NTSTATUS WINAPI wow64_NtAlpcCreateSecurityContext( UINT *args )
+{
+    HANDLE port = get_handle( &args );
+    ULONG flags = get_ulong( &args );
+    void *sec_attr = get_ptr( &args );
+
+    return NtAlpcCreateSecurityContext( port, flags, sec_attr );
+}
+
+
+/**********************************************************************
+ *           wow64_NtAlpcDeletePortSection
+ */
+NTSTATUS WINAPI wow64_NtAlpcDeletePortSection( UINT *args )
+{
+    HANDLE port = get_handle( &args );
+    ULONG flags = get_ulong( &args );
+    HANDLE section = get_handle( &args );
+
+    return NtAlpcDeletePortSection( port, flags, section );
+}
+
+
+/**********************************************************************
+ *           wow64_NtAlpcDeleteResourceReserve
+ */
+NTSTATUS WINAPI wow64_NtAlpcDeleteResourceReserve( UINT *args )
+{
+    HANDLE port = get_handle( &args );
+    ULONG flags = get_ulong( &args );
+    HANDLE res = get_handle( &args );
+
+    return NtAlpcDeleteResourceReserve( port, flags, res );
+}
+
+
+/**********************************************************************
+ *           wow64_NtAlpcDeleteSectionView
+ */
+NTSTATUS WINAPI wow64_NtAlpcDeleteSectionView( UINT *args )
+{
+    HANDLE port = get_handle( &args );
+    ULONG flags = get_ulong( &args );
+    void *view_base = get_ptr( &args );
+
+    return NtAlpcDeleteSectionView( port, flags, view_base );
+}
+
+
+/**********************************************************************
+ *           wow64_NtAlpcDeleteSecurityContext
+ */
+NTSTATUS WINAPI wow64_NtAlpcDeleteSecurityContext( UINT *args )
+{
+    HANDLE port = get_handle( &args );
+    ULONG flags = get_ulong( &args );
+    HANDLE ctx = get_handle( &args );
+
+    return NtAlpcDeleteSecurityContext( port, flags, ctx );
+}
+
+
+/**********************************************************************
+ *           wow64_NtAlpcImpersonateClientContainerOfPort
+ */
+NTSTATUS WINAPI wow64_NtAlpcImpersonateClientContainerOfPort( UINT *args )
+{
+    HANDLE port = get_handle( &args );
+    void *msg = get_ptr( &args );
+    ULONG flags = get_ulong( &args );
+
+    return NtAlpcImpersonateClientContainerOfPort( port, msg, flags );
+}
+
+
+/**********************************************************************
+ *           wow64_NtAlpcOpenSenderProcess
+ */
+NTSTATUS WINAPI wow64_NtAlpcOpenSenderProcess( UINT *args )
+{
+    ULONG *proc_ptr = get_ptr( &args );
+    HANDLE port = get_handle( &args );
+    void *msg = get_ptr( &args );
+    ULONG flags = get_ulong( &args );
+    ACCESS_MASK access = get_ulong( &args );
+    OBJECT_ATTRIBUTES32 *attr32 = get_ptr( &args );
+
+    struct object_attr64 attr;
+    HANDLE proc = 0;
+    NTSTATUS status;
+
+    status = NtAlpcOpenSenderProcess( &proc, port, msg, flags, access, objattr_32to64( &attr, attr32 ) );
+    put_handle( proc_ptr, proc );
+    return status;
+}
+
+
+/**********************************************************************
+ *           wow64_NtAlpcOpenSenderThread
+ */
+NTSTATUS WINAPI wow64_NtAlpcOpenSenderThread( UINT *args )
+{
+    ULONG *thread_ptr = get_ptr( &args );
+    HANDLE port = get_handle( &args );
+    void *msg = get_ptr( &args );
+    ULONG flags = get_ulong( &args );
+    ACCESS_MASK access = get_ulong( &args );
+    OBJECT_ATTRIBUTES32 *attr32 = get_ptr( &args );
+
+    struct object_attr64 attr;
+    HANDLE thread = 0;
+    NTSTATUS status;
+
+    status = NtAlpcOpenSenderThread( &thread, port, msg, flags, access, objattr_32to64( &attr, attr32 ) );
+    put_handle( thread_ptr, thread );
+    return status;
+}
+
+
+/**********************************************************************
+ *           wow64_NtAlpcQueryInformation
+ */
+NTSTATUS WINAPI wow64_NtAlpcQueryInformation( UINT *args )
+{
+    HANDLE port = get_handle( &args );
+    ULONG info_class = get_ulong( &args );
+    void *info = get_ptr( &args );
+    ULONG length = get_ulong( &args );
+    ULONG *ret_len = get_ptr( &args );
+
+    return NtAlpcQueryInformation( port, info_class, info, length, ret_len );
+}
+
+
+/**********************************************************************
+ *           wow64_NtAlpcQueryInformationMessage
+ */
+NTSTATUS WINAPI wow64_NtAlpcQueryInformationMessage( UINT *args )
+{
+    HANDLE port = get_handle( &args );
+    void *msg = get_ptr( &args );
+    ULONG info_class = get_ulong( &args );
+    void *info = get_ptr( &args );
+    ULONG length = get_ulong( &args );
+    ULONG *ret_len = get_ptr( &args );
+
+    return NtAlpcQueryInformationMessage( port, msg, info_class, info, length, ret_len );
+}
+
+
+/**********************************************************************
+ *           wow64_NtAlpcRevokeSecurityContext
+ */
+NTSTATUS WINAPI wow64_NtAlpcRevokeSecurityContext( UINT *args )
+{
+    HANDLE port = get_handle( &args );
+    ULONG flags = get_ulong( &args );
+    HANDLE ctx = get_handle( &args );
+
+    return NtAlpcRevokeSecurityContext( port, flags, ctx );
+}
+
+
+/**********************************************************************
+ *           wow64_NtAlpcSetInformation
+ */
+NTSTATUS WINAPI wow64_NtAlpcSetInformation( UINT *args )
+{
+    HANDLE port = get_handle( &args );
+    ULONG info_class = get_ulong( &args );
+    void *info = get_ptr( &args );
+    ULONG length = get_ulong( &args );
+
+    return NtAlpcSetInformation( port, info_class, info, length );
+}
+
+
+/**********************************************************************
+ *           wow64_NtCreateWaitablePort
+ */
+NTSTATUS WINAPI wow64_NtCreateWaitablePort( UINT *args )
+{
+    ULONG *handle_ptr = get_ptr( &args );
+    OBJECT_ATTRIBUTES32 *attr32 = get_ptr( &args );
+    ULONG max_conn = get_ulong( &args );
+    ULONG max_msg = get_ulong( &args );
+    ULONG max_pool = get_ulong( &args );
+
+    struct object_attr64 attr;
+    HANDLE handle = 0;
+    NTSTATUS status;
+
+    status = NtCreateWaitablePort( &handle, objattr_32to64( &attr, attr32 ), max_conn, max_msg, max_pool );
+    put_handle( handle_ptr, handle );
+    return status;
+}
+
+
+/**********************************************************************
+ *           wow64_NtQueryInformationPort
+ */
+NTSTATUS WINAPI wow64_NtQueryInformationPort( UINT *args )
+{
+    HANDLE port = get_handle( &args );
+    PORT_INFORMATION_CLASS info_class = get_ulong( &args );
+    void *info = get_ptr( &args );
+    ULONG length = get_ulong( &args );
+    ULONG *ret_len = get_ptr( &args );
+
+    return NtQueryInformationPort( port, info_class, info, length, ret_len );
+}
+
+
+/**********************************************************************
+ *           wow64_NtReplyWaitReplyPort
+ */
+NTSTATUS WINAPI wow64_NtReplyWaitReplyPort( UINT *args )
+{
+    HANDLE port = get_handle( &args );
+    void *msg = get_ptr( &args );
+
+    return NtReplyWaitReplyPort( port, msg );
+}
+
+
+/**********************************************************************
+ *           wow64_NtRequestPort
+ */
+NTSTATUS WINAPI wow64_NtRequestPort( UINT *args )
+{
+    HANDLE port = get_handle( &args );
+    void *msg = get_ptr( &args );
+
+    return NtRequestPort( port, msg );
+}
+
+
+/**********************************************************************
+ *           wow64_NtQueryPortInformationProcess
+ */
+NTSTATUS WINAPI wow64_NtQueryPortInformationProcess( UINT *args )
+{
+    return NtQueryPortInformationProcess();
+}
+
+/**********************************************************************
+ *           wow64_NtAlpcAcceptConnectPort
+ */
+NTSTATUS WINAPI wow64_NtAlpcAcceptConnectPort( UINT *args )
+{
+    ULONG *communication_port_ptr = get_ptr( &args );
+    HANDLE connection_port = get_handle( &args );
+    ULONG flags = get_ulong( &args );
+    OBJECT_ATTRIBUTES32 *attr32 = get_ptr( &args );
+    ALPC_PORT_ATTRIBUTES32 *port_attr32 = get_ptr( &args );
+    void *context = get_ptr( &args );
+    ALPC_PORT_MESSAGE32 *msg32 = get_ptr( &args );
+    ALPC_MESSAGE_ATTRIBUTES32 *msg_attr32 = get_ptr( &args );
+    BOOLEAN accept = get_ulong( &args );
+    NTSTATUS status;
+
+    HANDLE communication_port = 0;
+    struct object_attr64 attr;
+    ALPC_PORT_ATTRIBUTES port_attr;
+    ALPC_PORT_MESSAGE *msg;
+    ALPC_MESSAGE_ATTRIBUTES *msg_attr;
+
+    status = NtAlpcAcceptConnectPort( communication_port_ptr ? &communication_port : NULL,
+                                      connection_port, flags, objattr_32to64( &attr, attr32 ),
+                                      alpc_port_attributes_32to64( &port_attr, port_attr32 ), context,
+                                      alpc_port_message_32to64( &msg, msg32 ? (sizeof(*msg) + msg32->DataLength) : 0, msg32, TRUE ),
+                                      alpc_port_message_attributes_32to64( &msg_attr, msg_attr32, TRUE ),
+                                      accept);
+    if (status == STATUS_SUCCESS && accept && communication_port_ptr)
+        put_handle( communication_port_ptr, communication_port );
+    return status;
+}
+
+/**********************************************************************
+ *           wow64_NtAlpcConnectPort
+ */
+NTSTATUS WINAPI wow64_NtAlpcConnectPort( UINT *args )
+{
+    ULONG *handle_ptr = get_ptr( &args );
+    UNICODE_STRING32 *str32 = get_ptr( &args );
+    OBJECT_ATTRIBUTES32 *attr32 = get_ptr( &args );
+    ALPC_PORT_ATTRIBUTES32 *port_attr32 = get_ptr( &args );
+    ULONG flags = get_ulong( &args );
+    SID *sid = get_ptr( &args );
+    ALPC_PORT_MESSAGE32 *msg32 = get_ptr( &args );
+    ULONG *size32 = get_ptr( &args );
+    ALPC_MESSAGE_ATTRIBUTES32 *send_msg_attr32 = get_ptr( &args );
+    ALPC_MESSAGE_ATTRIBUTES32 *recv_msg_attr32 = get_ptr( &args );
+    LARGE_INTEGER *timeout = get_ptr( &args );
+    NTSTATUS status;
+
+    HANDLE handle = 0;
+    UNICODE_STRING str;
+    struct object_attr64 attr;
+    ALPC_PORT_ATTRIBUTES port_attr;
+    ALPC_PORT_MESSAGE *msg;
+    SIZE_T size = size32 ? (*size32 + sizeof(ALPC_PORT_MESSAGE) - sizeof(ALPC_PORT_MESSAGE32)) : 65535;
+    ALPC_MESSAGE_ATTRIBUTES *send_msg_attr;
+    ALPC_MESSAGE_ATTRIBUTES *recv_msg_attr;
+
+    if (!handle_ptr) return STATUS_OBJECT_NAME_NOT_FOUND;
+
+    if (port_attr32 && (!port_attr32->MaxMessageLength
+                        || port_attr32->MaxMessageLength > (65535 - (sizeof(ALPC_PORT_MESSAGE) - sizeof(ALPC_PORT_MESSAGE32)))))
+        return STATUS_INVALID_PARAMETER;
+
+    status = NtAlpcConnectPort( &handle, unicode_str_32to64( &str, str32 ), objattr_32to64( &attr, attr32 ),
+                                alpc_port_attributes_32to64( &port_attr, port_attr32 ), flags, sid,
+                                alpc_port_message_32to64( &msg, size, msg32, TRUE ), &size,
+                                alpc_port_message_attributes_32to64( &send_msg_attr, send_msg_attr32, TRUE ),
+                                alpc_port_message_attributes_32to64( &recv_msg_attr, recv_msg_attr32, FALSE ), timeout);
+    if (status == STATUS_SUCCESS)
+    {
+        put_handle( handle_ptr, handle );
+        alpc_port_message_64to32( msg32, msg );
+        alpc_port_message_attributes_64to32( recv_msg_attr32, recv_msg_attr );
+    }
+    else if (status == STATUS_BUFFER_TOO_SMALL && size32)
+    {
+        put_size( size32, size - (sizeof(ALPC_PORT_MESSAGE) - sizeof(ALPC_PORT_MESSAGE32)));
+    }
+    return status;
+}
+
+/**********************************************************************
+ *           wow64_NtAlpcCreatePort
+ */
+NTSTATUS WINAPI wow64_NtAlpcCreatePort( UINT *args )
+{
+    ULONG *handle_ptr = get_ptr( &args );
+    OBJECT_ATTRIBUTES32 *attr32 = get_ptr( &args );
+    ALPC_PORT_ATTRIBUTES32 *port_attr32 = get_ptr( &args );
+    NTSTATUS status;
+
+    struct object_attr64 attr;
+    ALPC_PORT_ATTRIBUTES port_attr;
+    HANDLE handle = 0;
+
+    if (!handle_ptr) return STATUS_ACCESS_VIOLATION;
+
+    status = NtAlpcCreatePort( &handle, objattr_32to64( &attr, attr32 ),
+                               alpc_port_attributes_32to64( &port_attr, port_attr32 ) );
+    if (!status) put_handle( handle_ptr, handle );
+    return status;
+}
+
+/**********************************************************************
+ *           wow64_NtAlpcDisconnectPort
+ */
+NTSTATUS WINAPI wow64_NtAlpcDisconnectPort( UINT *args )
+{
+    HANDLE handle = get_handle( &args );
+    ULONG flags = get_ulong( &args );
+
+    return NtAlpcDisconnectPort( handle, flags );
+}
+
+/**********************************************************************
+ *           wow64_NtAlpcImpersonateClientOfPort
+ */
+NTSTATUS WINAPI wow64_NtAlpcImpersonateClientOfPort( UINT *args )
+{
+    HANDLE handle = get_handle( &args );
+    ALPC_PORT_MESSAGE32 *msg32 = get_ptr( &args );
+    void *reserved = get_ptr( &args );
+
+    ALPC_PORT_MESSAGE *msg;
+
+    return NtAlpcImpersonateClientOfPort( handle, alpc_port_message_32to64( &msg, msg32 ? (sizeof(*msg) + msg32->DataLength) : 0, msg32, TRUE ), reserved );
+}
+
+/**********************************************************************
+ *           wow64_NtAlpcSendWaitReceivePort
+ */
+NTSTATUS WINAPI wow64_NtAlpcSendWaitReceivePort( UINT *args )
+{
+    HANDLE handle = get_handle( &args );
+    ULONG flags = get_ulong( &args );
+    ALPC_PORT_MESSAGE32 *send_msg32 = get_ptr( &args );
+    ALPC_MESSAGE_ATTRIBUTES32 *send_msg_attr32 = get_ptr( &args );
+    ALPC_PORT_MESSAGE32 *recv_msg32 = get_ptr( &args );
+    ULONG *size32 = get_ptr( &args );
+    ALPC_MESSAGE_ATTRIBUTES32 *recv_msg_attr32 = get_ptr( &args );
+    LARGE_INTEGER *timeout = get_ptr( &args );
+    NTSTATUS status;
+
+    ALPC_PORT_MESSAGE *send_msg;
+    ALPC_MESSAGE_ATTRIBUTES *send_msg_attr;
+    ALPC_PORT_MESSAGE *recv_msg;
+    ALPC_MESSAGE_ATTRIBUTES *recv_msg_attr;
+    SIZE_T size = size32 ? (*size32 + sizeof(ALPC_PORT_MESSAGE) - sizeof(ALPC_PORT_MESSAGE32)) : 65535;
+
+    status = NtAlpcSendWaitReceivePort( handle, flags, alpc_port_message_32to64( &send_msg, send_msg32 ? (sizeof(*send_msg) + send_msg32->DataLength) : 0, send_msg32, TRUE ),
+                                        alpc_port_message_attributes_32to64( &send_msg_attr, send_msg_attr32, TRUE ),
+                                        alpc_port_message_32to64( &recv_msg, size, recv_msg32, FALSE ), &size,
+                                        alpc_port_message_attributes_32to64( &recv_msg_attr, recv_msg_attr32, FALSE ), timeout );
+    if (status == STATUS_SUCCESS)
+    {
+        alpc_port_message_64to32( recv_msg32, recv_msg );
+        alpc_port_message_attributes_64to32( recv_msg_attr32, recv_msg_attr );
+    }
+    else if (status == STATUS_BUFFER_TOO_SMALL && size32)
+    {
+        put_size( size32, size - (sizeof(ALPC_PORT_MESSAGE) - sizeof(ALPC_PORT_MESSAGE32)) );
+    }
+    return status;
+}
+
+
+NTSTATUS WINAPI wow64_NtOpenPrivateNamespace( UINT *args )
+{
+    ULONG *handle_ptr = get_ptr( &args );
+    ACCESS_MASK access = get_ulong( &args );
+    OBJECT_ATTRIBUTES32 *attr32 = get_ptr( &args );
+    void *descriptor = get_ptr( &args );
+    struct object_attr64 attr;
+    HANDLE handle = 0;
+    NTSTATUS status;
+    *handle_ptr = 0;
+    status = NtOpenPrivateNamespace( &handle, access, objattr_32to64( &attr, attr32 ), descriptor );
+    put_handle( handle_ptr, handle );
+    return status;
+}

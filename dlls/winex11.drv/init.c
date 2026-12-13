@@ -222,7 +222,7 @@ static BOOL needs_client_window_clipping( HWND hwnd )
         if (ret == SIMPLEREGION && EqualRect( &rect, &client )) ret = 0;
         NtGdiDeleteObjectApp( region );
     }
-    NtUserReleaseDC( hwnd, hdc );
+    NtUserReleaseDC( hdc );
 
     return ret > 0;
 }
@@ -438,8 +438,8 @@ static void client_surface_update_offscreen( HWND hwnd, struct x11drv_client_sur
     {
         static const WCHAR displayW[] = {'D','I','S','P','L','A','Y', 0};
         UNICODE_STRING device_str = RTL_CONSTANT_STRING(displayW);
-        surface->hdc_dst = NtGdiOpenDCW( &device_str, NULL, NULL, 0, TRUE, NULL, NULL, NULL );
-        surface->hdc_src = NtGdiOpenDCW( &device_str, NULL, NULL, 0, TRUE, NULL, NULL, NULL );
+        surface->hdc_dst = NtGdiOpenDCW( &device_str, NULL, NULL, 0, TRUE, 0, NULL, NULL, NULL );
+        surface->hdc_src = NtGdiOpenDCW( &device_str, NULL, NULL, 0, TRUE, 0, NULL, NULL, NULL );
         set_dc_drawable( surface->hdc_src, surface->window, &surface->rect, IncludeInferiors );
 #ifdef SONAME_LIBXCOMPOSITE
         if (usexcomposite) pXCompositeRedirectWindow( gdi_display, surface->window, CompositeRedirectManual );

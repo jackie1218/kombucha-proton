@@ -480,3 +480,116 @@ BOOL WINAPI RtlQueryUnbiasedInterruptTime(ULONGLONG *time)
     *time = (ULONGLONG)high << 32 | low;
     return TRUE;
 }
+
+
+/***********************************************************************
+ *           RtlGetInterruptTimePrecise   (NTDLL.@)
+ */
+ULONGLONG WINAPI RtlGetInterruptTimePrecise( LARGE_INTEGER *perf_counter )
+{
+    ULONG high, low;
+
+    do
+    {
+        high = user_shared_data->InterruptTime.High1Time;
+        low = user_shared_data->InterruptTime.LowPart;
+    }
+    while (high != user_shared_data->InterruptTime.High2Time);
+
+    if (perf_counter) RtlQueryPerformanceCounter( perf_counter );
+    return ((ULONGLONG)high << 32) | low;
+}
+
+
+/***********************************************************************
+ *           RtlGetSystemTimeAndBias   (NTDLL.@)
+ */
+ULONGLONG WINAPI RtlGetSystemTimeAndBias( ULONG *timezone_id, LARGE_INTEGER *bias, LARGE_INTEGER *unbiased )
+{
+    LARGE_INTEGER now, tz_bias;
+    LONG high;
+
+    NtQuerySystemTime( &now );
+    do
+    {
+        high = user_shared_data->TimeZoneBias.High1Time;
+        tz_bias.LowPart = user_shared_data->TimeZoneBias.LowPart;
+        tz_bias.HighPart = high;
+    }
+    while (high != user_shared_data->TimeZoneBias.High2Time);
+
+    if (timezone_id) *timezone_id = user_shared_data->TimeZoneId;
+    if (bias) *bias = tz_bias;
+    if (unbiased) *unbiased = now;
+    return (ULONGLONG)now.QuadPart;
+}
+
+
+/***********************************************************************
+ *           RtlCutoverTimeToSystemTime   (NTDLL.@)
+ */
+BOOLEAN WINAPI RtlCutoverTimeToSystemTime( PTIME_FIELDS cutover, PLARGE_INTEGER system_time,
+                                           PLARGE_INTEGER current_time, BOOLEAN this_year )
+{
+    static const int month_days[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    TIME_FIELDS cur_tf, target_tf, test_tf;
+    LARGE_INTEGER target_li;
+    CSHORT year;
+
+    if (!cutover || !system_time || !current_time) return FALSE;
+    if (cutover->Month < 1 || cutover->Month > 12) return FALSE;
+
+    if (cutover->Year != 0)
+    {
+        if (!RtlTimeFieldsToTime( cutover, &target_li )) return FALSE;
+        if (target_li.QuadPart < current_time->QuadPart) return FALSE;
+        *system_time = target_li;
+        return TRUE;
+    }
+
+    if (cutover->Day < 1 || cutover->Day > 5 || cutover->Weekday < 0 || cutover->Weekday > 6)
+        return FALSE;
+
+    RtlTimeToTimeFields( current_time, &cur_tf );
+    year = cur_tf.Year;
+
+    for (;;)
+    {
+        int dim = month_days[cutover->Month - 1];
+        int first_wday, day;
+
+        if (cutover->Month == 2 && ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0))
+            dim = 29;
+
+        memset( &test_tf, 0, sizeof(test_tf) );
+        test_tf.Year = year;
+        test_tf.Month = cutover->Month;
+        test_tf.Day = 1;
+        if (!RtlTimeFieldsToTime( &test_tf, &target_li )) return FALSE;
+        RtlTimeToTimeFields( &target_li, &test_tf );
+        first_wday = test_tf.Weekday;
+
+        day = 1 + ((cutover->Weekday - first_wday + 7) % 7) + (cutover->Day - 1) * 7;
+        while (day > dim) day -= 7;
+
+        target_tf = *cutover;
+        target_tf.Year = year;
+        target_tf.Day = (CSHORT)day;
+        if (!RtlTimeFieldsToTime( &target_tf, &target_li )) return FALSE;
+
+        if (this_year || target_li.QuadPart >= current_time->QuadPart)
+        {
+            *system_time = target_li;
+            return TRUE;
+        }
+        year++;
+    }
+}
+
+
+/***********************************************************************
+ *           RtlDebugPrintTimes   (NTDLL.@)
+ */
+void WINAPI RtlDebugPrintTimes( void )
+{
+}

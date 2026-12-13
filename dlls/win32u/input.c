@@ -751,7 +751,7 @@ static BOOL get_shared_cursor_pos( POINT *pt, DWORD *last_change )
 /***********************************************************************
  *	     NtUserGetCursorPos (win32u.@)
  */
-BOOL WINAPI NtUserGetCursorPos( POINT *pt )
+BOOL WINAPI NtUserGetCursorPos( POINT *pt, DWORD type )
 {
     BOOL ret = TRUE;
     DWORD last_change = 0;
@@ -793,7 +793,7 @@ BOOL WINAPI NtUserGetCursorInfo( CURSORINFO *info )
         info->flags = CURSOR_SHOWING;
     }
 
-    NtUserGetCursorPos( &info->ptScreenPos );
+    NtUserGetCursorPos( &info->ptScreenPos, 1 );
     return TRUE;
 }
 
@@ -1096,11 +1096,12 @@ BOOL WINAPI NtUserSetKeyboardState( BYTE *state )
 /******************************************************************************
  *	     NtUserVkKeyScanEx    (win32u.@)
  */
-WORD WINAPI NtUserVkKeyScanEx( WCHAR chr, HKL layout )
+WORD WINAPI NtUserVkKeyScanEx( WCHAR chr, HKL layout, BOOL use_layout )
 {
     const KBDTABLES *kbd_tables;
     SHORT ret;
 
+    if (!use_layout) layout = NtUserGetKeyboardLayout( 0 );
     TRACE_(keyboard)( "chr %s, layout %p\n", debugstr_wn(&chr, 1), layout );
 
     if ((ret = user_driver->pVkKeyScanEx( chr, layout )) != -256) return ret;
@@ -1117,13 +1118,14 @@ WORD WINAPI NtUserVkKeyScanEx( WCHAR chr, HKL layout )
 /******************************************************************************
  *	     NtUserMapVirtualKeyEx    (win32u.@)
  */
-UINT WINAPI NtUserMapVirtualKeyEx( UINT code, UINT type, HKL layout )
+UINT WINAPI NtUserMapVirtualKeyEx( UINT code, UINT type, HKL layout, BOOL use_layout )
 {
     USHORT vsc2vk[0x300];
     BYTE vk2char[0x100];
     const KBDTABLES *kbd_tables;
     UINT ret = 0;
 
+    if (!use_layout) layout = NtUserGetKeyboardLayout( 0 );
     TRACE_(keyboard)( "code %u, type %u, layout %p.\n", code, type, layout );
 
     if ((ret = user_driver->pMapVirtualKeyEx( code, type, layout )) != -1) return ret;
@@ -1267,8 +1269,8 @@ INT WINAPI NtUserGetKeyNameText( LONG lparam, WCHAR *buffer, INT size )
     else if (size > 1)
     {
         HKL hkl = NtUserGetKeyboardLayout( 0 );
-        vkey = NtUserMapVirtualKeyEx( code & 0xff, MAPVK_VSC_TO_VK, hkl );
-        buffer[0] = NtUserMapVirtualKeyEx( vkey, MAPVK_VK_TO_CHAR, hkl );
+        vkey = NtUserMapVirtualKeyEx( code & 0xff, MAPVK_VSC_TO_VK, hkl, TRUE );
+        buffer[0] = NtUserMapVirtualKeyEx( vkey, MAPVK_VK_TO_CHAR, hkl, TRUE );
         len = buffer[0] ? 1 : 0;
     }
     buffer[len] = 0;
@@ -1698,7 +1700,7 @@ static HWND get_mouse_window( HWND hwnd, INT *hittest, POINT *ret_pos, struct mo
     POINT pos;
     HWND ret;
 
-    NtUserGetCursorPos( &pos );
+    NtUserGetCursorPos( &pos, 1 );
     ret = window_from_point( hwnd, pos, hittest, FALSE );
     if (ret && ret == tracking->last_mouse_message_hwnd)
     {
@@ -2281,7 +2283,7 @@ static void display_caret( HWND hwnd, const RECT *r )
         NtGdiSelectBitmap( mem_dc, prev_bitmap );
         NtGdiDeleteObjectApp( mem_dc );
     }
-    NtUserReleaseDC( hwnd, dc );
+    NtUserReleaseDC( dc );
 }
 
 static unsigned int get_caret_registry_timeout(void)
@@ -2358,7 +2360,7 @@ BOOL WINAPI NtUserCreateCaret( HWND hwnd, HBITMAP bitmap, int width, int height 
                 }
                 NtGdiDeleteObjectApp( mem_dc );
             }
-            NtUserReleaseDC( hwnd, dc );
+            NtUserReleaseDC( dc );
         }
     }
     if (!caret_bitmap) return FALSE;

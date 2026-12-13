@@ -44,8 +44,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(reg);
  *  See NtCreateKey.
  */
 NTSTATUS WINAPI RtlpNtCreateKey( PHANDLE retkey, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attr,
-                                 ULONG TitleIndex, const UNICODE_STRING *class, ULONG options,
-                                 PULONG dispos )
+                                 ULONG title_index, PVOID reserved, PULONG dispos )
 {
     OBJECT_ATTRIBUTES oa;
 
@@ -64,7 +63,7 @@ NTSTATUS WINAPI RtlpNtCreateKey( PHANDLE retkey, ACCESS_MASK access, const OBJEC
  *
  * See NtOpenKey.
  */
-NTSTATUS WINAPI RtlpNtOpenKey( PHANDLE retkey, ACCESS_MASK access, OBJECT_ATTRIBUTES *attr )
+NTSTATUS WINAPI RtlpNtOpenKey( PHANDLE retkey, ACCESS_MASK access, OBJECT_ATTRIBUTES *attr, ULONG reserved )
 {
     if (attr)
         attr->Attributes &= ~(OBJ_PERMANENT|OBJ_EXCLUSIVE);
@@ -85,7 +84,7 @@ NTSTATUS WINAPI RtlpNtMakeTemporaryKey( HANDLE hkey )
  * RtlpNtEnumerateSubKey [NTDLL.@]
  *
  */
-NTSTATUS WINAPI RtlpNtEnumerateSubKey( HANDLE handle, UNICODE_STRING *out, ULONG index )
+NTSTATUS WINAPI RtlpNtEnumerateSubKey( HANDLE handle, UNICODE_STRING *out, ULONG index, ULONG reserved )
 {
   KEY_BASIC_INFORMATION *info;
   DWORD dwLen, dwResultLen;

@@ -704,13 +704,14 @@ BOOL set_window_menu( HWND hwnd, HMENU handle )
 /**********************************************************************
  *           NtUserSetMenu    (win32u.@)
  */
-BOOL WINAPI NtUserSetMenu( HWND hwnd, HMENU menu )
+BOOL WINAPI NtUserSetMenu( HWND hwnd, HMENU menu, BOOL redraw )
 {
     if (!set_window_menu( hwnd, menu ))
         return FALSE;
 
-    NtUserSetWindowPos( hwnd, 0, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE |
-                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED );
+    if (redraw)
+        NtUserSetWindowPos( hwnd, 0, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE |
+                            SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED );
     return TRUE;
 }
 
@@ -2225,7 +2226,7 @@ UINT get_menu_bar_height( HWND hwnd, UINT width, INT org_x, INT org_y )
     NtGdiSelectFont( hdc, get_menu_font(FALSE));
     SetRect( &rect_bar, org_x, org_y, org_x + width, org_y + get_system_metrics( SM_CYMENU ));
     calc_menu_bar_size( hdc, &rect_bar, menu, hwnd );
-    NtUserReleaseDC( hwnd, hdc );
+    NtUserReleaseDC( hdc );
     return menu->Height;
 }
 
@@ -3057,7 +3058,7 @@ static void calc_popup_menu_size( struct menu *menu, UINT max_height )
         menu->bScrolling = FALSE;
     }
 
-    NtUserReleaseDC( 0, hdc );
+    NtUserReleaseDC( hdc );
 }
 
 static BOOL show_popup( HWND owner, HMENU hmenu, UINT id, UINT flags,
@@ -3231,7 +3232,7 @@ static void select_item( HWND owner, HMENU hmenu, UINT index, BOOL send_select, 
             }
         }
     }
-    NtUserReleaseDC( menu->hWnd, hdc );
+    NtUserReleaseDC( hdc );
 }
 
 /***********************************************************************
@@ -3392,7 +3393,7 @@ static HMENU show_sub_popup( HWND owner, HMENU hmenu, BOOL select_first, UINT fl
 
         item->fState |= MF_HILITE;
         draw_menu_item( menu->hWnd, menu, owner, hdc, item, !(menu->wFlags & MF_POPUP), ODA_DRAWENTIRE );
-        NtUserReleaseDC( menu->hWnd, hdc );
+        NtUserReleaseDC( hdc );
     }
     if (!item->rect.top && !item->rect.left && !item->rect.bottom && !item->rect.right)
         item->rect = rect;
@@ -3893,17 +3894,17 @@ static BOOL suspend_popup( MTRACKER *pmt, UINT message )
     MSG msg;
 
     msg.hwnd = pmt->hOwnerWnd;
-    NtUserPeekMessage( &msg, 0, message, message, PM_NOYIELD | PM_REMOVE );
+    NtUserPeekMessage( &msg, 0, message, message, PM_NOYIELD | PM_REMOVE, FALSE );
     pmt->trackFlags |= TF_SKIPREMOVE;
 
     switch (message)
     {
     case WM_KEYDOWN:
-        NtUserPeekMessage( &msg, 0, 0, 0, PM_NOYIELD | PM_NOREMOVE );
+        NtUserPeekMessage( &msg, 0, 0, 0, PM_NOYIELD | PM_NOREMOVE, FALSE );
         if (msg.message == WM_KEYUP || msg.message == WM_PAINT)
         {
-            NtUserPeekMessage( &msg, 0, 0, 0, PM_NOYIELD | PM_REMOVE );
-            NtUserPeekMessage( &msg, 0, 0, 0, PM_NOYIELD | PM_NOREMOVE );
+            NtUserPeekMessage( &msg, 0, 0, 0, PM_NOYIELD | PM_REMOVE, FALSE );
+            NtUserPeekMessage( &msg, 0, 0, 0, PM_NOYIELD | PM_NOREMOVE, FALSE );
             if (msg.message == WM_KEYDOWN && (msg.wParam == VK_LEFT || msg.wParam == VK_RIGHT))
             {
                 pmt->trackFlags |= TF_SUSPENDPOPUP;
@@ -4136,11 +4137,11 @@ static BOOL track_menu( HMENU hmenu, UINT flags, int x, int y, HWND hwnd, const 
          * clear that menu loop is not over yet. */
         for (;;)
         {
-            if (NtUserPeekMessage( &msg, 0, 0, 0, PM_NOREMOVE ))
+            if (NtUserPeekMessage( &msg, 0, 0, 0, PM_NOREMOVE, FALSE ))
             {
                 if (!NtUserCallMsgFilter( &msg, MSGF_MENU )) break;
                 /* remove the message from the queue */
-                NtUserPeekMessage( &msg, 0, msg.message, msg.message, PM_REMOVE );
+                NtUserPeekMessage( &msg, 0, msg.message, msg.message, PM_REMOVE, FALSE );
             }
             else
             {
@@ -4159,7 +4160,7 @@ static BOOL track_menu( HMENU hmenu, UINT flags, int x, int y, HWND hwnd, const 
         {
             exit_menu = TRUE;
             /* remove the message from the queue */
-            NtUserPeekMessage( &msg, 0, msg.message, msg.message, PM_REMOVE );
+            NtUserPeekMessage( &msg, 0, msg.message, msg.message, PM_REMOVE, FALSE );
             break;
         }
 
@@ -4318,7 +4319,7 @@ static BOOL track_menu( HMENU hmenu, UINT flags, int x, int y, HWND hwnd, const 
         }
         else
         {
-            NtUserPeekMessage( &msg, 0, msg.message, msg.message, PM_REMOVE );
+            NtUserPeekMessage( &msg, 0, msg.message, msg.message, PM_REMOVE, FALSE );
             NtUserDispatchMessage( &msg );
             continue;
         }
@@ -4327,7 +4328,7 @@ static BOOL track_menu( HMENU hmenu, UINT flags, int x, int y, HWND hwnd, const 
 
         /* finally remove message from the queue */
         if (remove && !(mt.trackFlags & TF_SKIPREMOVE))
-            NtUserPeekMessage( &msg, 0, msg.message, msg.message, PM_REMOVE );
+            NtUserPeekMessage( &msg, 0, msg.message, msg.message, PM_REMOVE, FALSE );
         else mt.trackFlags &= ~TF_SKIPREMOVE;
     }
 

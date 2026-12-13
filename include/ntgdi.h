@@ -440,7 +440,8 @@ W32KAPI INT      WINAPI NtGdiOffsetClipRgn( HDC hdc, INT x, INT y );
 W32KAPI INT      WINAPI NtGdiOffsetRgn( HRGN hrgn, INT x, INT y );
 W32KAPI HDC      WINAPI NtGdiOpenDCW( UNICODE_STRING *device, const DEVMODEW *devmode,
                                       UNICODE_STRING *output, ULONG type, BOOL is_display,
-                                      HANDLE hspool, DRIVER_INFO_2W *driver_info, void *pdev );
+                                      ULONG flags, HANDLE hspool, DRIVER_INFO_2W *driver_info,
+                                      void *pdev );
 W32KAPI BOOL     WINAPI NtGdiPatBlt( HDC hdc, INT left, INT top, INT width, INT height, DWORD rop );
 W32KAPI HRGN     WINAPI NtGdiPathToRegion( HDC hdc );
 W32KAPI BOOL     WINAPI NtGdiPlgBlt( HDC hdc, const POINT *point, HDC hdc_src, INT x_src, INT y_src,
@@ -565,6 +566,23 @@ W32KAPI NTSTATUS WINAPI NtGdiDdDDISetVidPnSourceOwner( const D3DKMT_SETVIDPNSOUR
 W32KAPI NTSTATUS WINAPI NtGdiDdDDIShareObjects( UINT count, const D3DKMT_HANDLE *handles, OBJECT_ATTRIBUTES *attr, UINT access, HANDLE *handle );
 W32KAPI NTSTATUS WINAPI NtGdiDdDDISignalSynchronizationObjectFromCpu( const D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMCPU *params );
 W32KAPI NTSTATUS WINAPI NtGdiDdDDIWaitForSynchronizationObjectFromCpu( const D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU *params );
+
+W32KAPI BOOL     WINAPI NtGdiAnyLinkedFonts(void);
+W32KAPI HBITMAP  WINAPI NtGdiClearBitmapAttributes( HBITMAP bitmap, DWORD flags );
+W32KAPI HBRUSH   WINAPI NtGdiClearBrushAttributes( HBRUSH brush, DWORD flags );
+W32KAPI HBITMAP  WINAPI NtGdiSetBitmapAttributes( HBITMAP bitmap, DWORD flags );
+W32KAPI HBRUSH   WINAPI NtGdiSetBrushAttributes( HBRUSH brush, DWORD flags );
+W32KAPI UINT     WINAPI NtGdiGetBitmapDpiScaleValue( HBITMAP bitmap );
+W32KAPI UINT     WINAPI NtGdiGetDCDpiScaleValue( HDC hdc );
+W32KAPI NTSTATUS WINAPI NtGdiGetCurrentDpiInfo( HMONITOR monitor, void *info );
+W32KAPI BOOL     WINAPI NtGdiEnsureDpiDepDefaultGuiFontForPlateau( UINT dpi );
+W32KAPI BOOL     WINAPI NtGdiScaleRgn( HDC hdc, HRGN hrgn );
+W32KAPI BOOL     WINAPI NtGdiScaleValues( HDC hdc, LONG *values, UINT count );
+W32KAPI BOOL     WINAPI NtGdiAddInitialFonts( void );
+W32KAPI UINT     WINAPI NtGdiGetEmbedFonts( void );
+W32KAPI ULONG    WINAPI NtGdiGetPublicFontTableChangeCookie( void );
+W32KAPI DWORD    WINAPI NtGdiQueryFontAssocInfo( HDC hdc );
+W32KAPI DWORD    WINAPI NtGdiSetFontEnumeration( DWORD flags );
 
 /* Wine extensions */
 W32KAPI const struct vulkan_funcs *__wine_get_vulkan_driver( UINT version );

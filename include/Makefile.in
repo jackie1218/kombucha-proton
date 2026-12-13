@@ -68,6 +68,7 @@ SOURCES = \
 	cbsapi.idl \
 	cderr.h \
 	cdosys.idl \
+	cfapi.h \
 	cfg.h \
 	cfgmgr32.h \
 	cguid.h \
@@ -92,6 +93,7 @@ SOURCES = \
 	commdlg.h \
 	commoncontrols.idl \
 	compobj.h \
+	compressapi.h \
 	comsvcs.idl \
 	concurrencysal.h \
 	config.h.in \
@@ -331,6 +333,7 @@ SOURCES = \
 	errorrep.h \
 	errors.h \
 	errrec.idl \
+	esent.h \
 	evcode.h \
 	eventtoken.idl \
 	evntprov.h \
@@ -349,8 +352,11 @@ SOURCES = \
 	fileapifromapp.h \
 	filter.idl \
 	fltdefs.h \
+	fltuser.h \
+	fltuserstructures.h \
 	fontsub.h \
 	fusion.idl \
+	fwpmu.h \
 	gameinput.idl \
 	gameux.idl \
 	gamingtcui.h \
@@ -410,8 +416,8 @@ SOURCES = \
 	inputscope.idl \
 	inseng.idl \
 	inspectable.idl \
-	intsafe.h \
 	interactioncontext.h \
+	intsafe.h \
 	intshcut.h \
 	ioringapi.h \
 	ip2string.h \
@@ -602,6 +608,8 @@ SOURCES = \
 	nb30.h \
 	ncrypt.h \
 	ncryptprotect.h \
+	ndattrib.idl \
+	ndfapi.h \
 	ndrtypes.h \
 	netcfgx.idl \
 	netcon.idl \
@@ -612,6 +620,7 @@ SOURCES = \
 	netlistmgr.idl \
 	newdev.h \
 	nldef.h \
+	notificationactivationcallback.idl \
 	npapi.h \
 	nserror.h \
 	nspapi.h \
@@ -660,6 +669,7 @@ SOURCES = \
 	pathcch.h \
 	pdh.h \
 	pdhmsg.h \
+	peninputpanel.idl \
 	perflib.h \
 	perhist.idl \
 	physicalmonitorenumerationapi.h \
@@ -671,6 +681,7 @@ SOURCES = \
 	processthreadsapi.h \
 	profinfo.h \
 	proofofpossessioncookieinfo.idl \
+	processsnapshot.h \
 	propidl.idl \
 	propkey.h \
 	propkeydef.h \
@@ -731,6 +742,7 @@ SOURCES = \
 	rstvw.idl \
 	rstxsc.idl \
 	rtlsupportapi.h \
+	rtscom.idl \
 	rtutils.h \
 	rtworkq.idl \
 	sal.h \
@@ -812,6 +824,7 @@ SOURCES = \
 	tmschema.h \
 	tom.idl \
 	tpcshrd.h \
+	tpcshrd.idl \
 	traffic.h \
 	transact.idl \
 	trnjoi.idl \
@@ -871,6 +884,7 @@ SOURCES = \
 	winapifamily.h \
 	winbase.h \
 	winber.h \
+	winbio.h \
 	wincodec.idl \
 	wincodecsdk.idl \
 	wincon.h \

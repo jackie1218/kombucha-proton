@@ -1207,3 +1207,27 @@ BOOL WINAPI GetVolumeInformationByHandleW( HANDLE handle, WCHAR *label, DWORD la
 
     return TRUE;
 }
+
+/***********************************************************************
+ *           NotifyMountMgr (kernelbase.@)
+ */
+BOOL WINAPI NotifyMountMgr( LPCWSTR volume_path, LPCWSTR target_path, BOOL is_addition )
+{
+    TRACE( "(%s, %s, %d)\n", debugstr_w(volume_path), debugstr_w(target_path), is_addition );
+
+    if (!volume_path || !target_path)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/***********************************************************************
+ *          GetDiskSpaceInformationWCOS    (kernelbase.@)
+ */
+HRESULT WINAPI GetDiskSpaceInformationWCOS( LPCWSTR root, DISK_SPACE_INFORMATION *info, void *p3, void *p4 )
+{
+    TRACE( "(%s, %p, %p, %p)\n", debugstr_w(root), info, p3, p4 );
+    return GetDiskSpaceInformationW( root, info );
+}

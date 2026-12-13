@@ -2573,6 +2573,7 @@ NTSTATUS WINAPI wow64_NtGdiOpenDCW( UINT *args )
     UNICODE_STRING32 *output32 = get_ptr( &args );
     ULONG type = get_ulong( &args );
     BOOL is_display = get_ulong( &args );
+    ULONG flags = get_ulong( &args );
     HANDLE hspool = get_handle( &args );
     DRIVER_INFO_2W *driver_info = get_ptr( &args );
     void *pdev = get_ptr( &args );
@@ -2580,7 +2581,7 @@ NTSTATUS WINAPI wow64_NtGdiOpenDCW( UINT *args )
     UNICODE_STRING device, output;
     HDC ret = NtGdiOpenDCW( unicode_str_32to64( &device, device32 ), devmode,
                             unicode_str_32to64( &output, output32 ), type,
-                            is_display, hspool, driver_info, pdev );
+                            is_display, flags, hspool, driver_info, pdev );
     return HandleToUlong( ret );
 }
 
@@ -3058,3 +3059,108 @@ NTSTATUS WINAPI wow64_NtGdiWidenPath( UINT *args )
 
     return NtGdiWidenPath( hdc );
 }
+
+NTSTATUS WINAPI wow64_NtGdiAnyLinkedFonts( UINT *args )
+{
+    return NtGdiAnyLinkedFonts();
+}
+
+NTSTATUS WINAPI wow64_NtGdiClearBitmapAttributes( UINT *args )
+{
+    HBITMAP bitmap = get_handle( &args );
+    DWORD flags = get_ulong( &args );
+
+    return HandleToUlong( NtGdiClearBitmapAttributes( bitmap, flags ));
+}
+
+NTSTATUS WINAPI wow64_NtGdiClearBrushAttributes( UINT *args )
+{
+    HBRUSH brush = get_handle( &args );
+    DWORD flags = get_ulong( &args );
+
+    return HandleToUlong( NtGdiClearBrushAttributes( brush, flags ));
+}
+
+NTSTATUS WINAPI wow64_NtGdiSetBitmapAttributes( UINT *args )
+{
+    HBITMAP bitmap = get_handle( &args );
+    DWORD flags = get_ulong( &args );
+
+    return HandleToUlong( NtGdiSetBitmapAttributes( bitmap, flags ));
+}
+
+NTSTATUS WINAPI wow64_NtGdiSetBrushAttributes( UINT *args )
+{
+    HBRUSH brush = get_handle( &args );
+    DWORD flags = get_ulong( &args );
+
+    return HandleToUlong( NtGdiSetBrushAttributes( brush, flags ));
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetBitmapDpiScaleValue( UINT *args )
+{
+    HBITMAP bitmap = get_handle( &args );
+    return NtGdiGetBitmapDpiScaleValue( bitmap );
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetDCDpiScaleValue( UINT *args )
+{
+    HDC hdc = get_handle( &args );
+    return NtGdiGetDCDpiScaleValue( hdc );
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetCurrentDpiInfo( UINT *args )
+{
+    HMONITOR monitor = get_handle( &args );
+    void *info = get_ptr( &args );
+    return NtGdiGetCurrentDpiInfo( monitor, info );
+}
+
+NTSTATUS WINAPI wow64_NtGdiEnsureDpiDepDefaultGuiFontForPlateau( UINT *args )
+{
+    UINT dpi = get_ulong( &args );
+    return NtGdiEnsureDpiDepDefaultGuiFontForPlateau( dpi );
+}
+
+NTSTATUS WINAPI wow64_NtGdiScaleRgn( UINT *args )
+{
+    HDC hdc = get_handle( &args );
+    HRGN hrgn = get_handle( &args );
+    return NtGdiScaleRgn( hdc, hrgn );
+}
+
+NTSTATUS WINAPI wow64_NtGdiScaleValues( UINT *args )
+{
+    HDC hdc = get_handle( &args );
+    LONG *values = get_ptr( &args );
+    UINT count = get_ulong( &args );
+    return NtGdiScaleValues( hdc, values, count );
+}
+
+NTSTATUS WINAPI wow64_NtGdiAddInitialFonts( UINT *args )
+{
+    return NtGdiAddInitialFonts();
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetEmbedFonts( UINT *args )
+{
+    return NtGdiGetEmbedFonts();
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetPublicFontTableChangeCookie( UINT *args )
+{
+    return NtGdiGetPublicFontTableChangeCookie();
+}
+
+NTSTATUS WINAPI wow64_NtGdiQueryFontAssocInfo( UINT *args )
+{
+    HDC hdc = get_handle( &args );
+    return NtGdiQueryFontAssocInfo( hdc );
+}
+
+NTSTATUS WINAPI wow64_NtGdiSetFontEnumeration( UINT *args )
+{
+    DWORD flags = get_ulong( &args );
+    return NtGdiSetFontEnumeration( flags );
+}
+

@@ -1890,3 +1890,312 @@ cleanup:
     HeapFree( GetProcessHeap(), 0, dynamic_buffer );
     return set_ntstatus( status );
 }
+
+
+/***********************************************************************
+ *         RegisterApplicationRestart   (kernelbase.@)
+ */
+HRESULT WINAPI RegisterApplicationRestart( LPCWSTR cmdline, DWORD flags )
+{
+    TRACE( "(%s, 0x%08lx)\n", debugstr_w(cmdline), flags );
+    return S_OK;
+}
+
+/***********************************************************************
+ *         UnregisterApplicationRestart   (kernelbase.@)
+ */
+HRESULT WINAPI UnregisterApplicationRestart( void )
+{
+    TRACE( "()\n" );
+    return S_OK;
+}
+
+/***********************************************************************
+ *         GetApplicationRecoveryCallback   (kernelbase.@)
+ */
+HRESULT WINAPI GetApplicationRecoveryCallback( HANDLE process, void **callback, void **param,
+                                               DWORD *ping_interval, DWORD *flags )
+{
+    TRACE( "(%p, %p, %p, %p, %p)\n", process, callback, param, ping_interval, flags );
+    if (!process || !callback) return E_INVALIDARG;
+    *callback = NULL;
+    if (param) *param = NULL;
+    if (ping_interval) *ping_interval = 0;
+    if (flags) *flags = 0;
+    return S_FALSE;
+}
+
+/***********************************************************************
+ *         WerRegisterAdditionalProcess   (kernelbase.@)
+ */
+HRESULT WINAPI WerRegisterAdditionalProcess( DWORD pid, DWORD capture_extra_tid )
+{
+    TRACE( "(%lu, %lu)\n", pid, capture_extra_tid );
+    return S_OK;
+}
+
+/***********************************************************************
+ *         WerUnregisterAdditionalProcess   (kernelbase.@)
+ */
+HRESULT WINAPI WerUnregisterAdditionalProcess( DWORD pid )
+{
+    TRACE( "(%lu)\n", pid );
+    return S_OK;
+}
+
+/***********************************************************************
+ *         WerRegisterAppLocalDump   (kernelbase.@)
+ */
+HRESULT WINAPI WerRegisterAppLocalDump( LPCWSTR local_path )
+{
+    TRACE( "(%s)\n", debugstr_w(local_path) );
+    if (!local_path || !*local_path) return E_INVALIDARG;
+    return S_OK;
+}
+
+/***********************************************************************
+ *         WerUnregisterAppLocalDump   (kernelbase.@)
+ */
+HRESULT WINAPI WerUnregisterAppLocalDump( void )
+{
+    TRACE( "()\n" );
+    return S_OK;
+}
+
+/***********************************************************************
+ *         WerRegisterExcludedMemoryBlock   (kernelbase.@)
+ */
+HRESULT WINAPI WerRegisterExcludedMemoryBlock( const void *addr, DWORD size )
+{
+    TRACE( "(%p, %lu)\n", addr, size );
+    if (!addr || !size) return E_INVALIDARG;
+    return S_OK;
+}
+
+/***********************************************************************
+ *         WerUnregisterExcludedMemoryBlock   (kernelbase.@)
+ */
+HRESULT WINAPI WerUnregisterExcludedMemoryBlock( const void *addr )
+{
+    TRACE( "(%p)\n", addr );
+    if (!addr) return E_INVALIDARG;
+    return S_OK;
+}
+
+/***********************************************************************
+ *         WerSetMaxProcessHoldMilliseconds   (kernelbase.@)
+ */
+HRESULT WINAPI WerSetMaxProcessHoldMilliseconds( DWORD ms )
+{
+    TRACE( "(%lu)\n", ms );
+    return S_OK;
+}
+
+/***********************************************************************
+ *         EncodeRemotePointer   (kernelbase.@)
+ */
+HRESULT WINAPI EncodeRemotePointer( HANDLE process, PVOID ptr, PVOID *encoded )
+{
+    TRACE( "(%p, %p, %p)\n", process, ptr, encoded );
+    if (!encoded) return E_INVALIDARG;
+    if (process == GetCurrentProcess() || GetProcessId( process ) == GetCurrentProcessId())
+    {
+        *encoded = RtlEncodePointer( ptr );
+        return S_OK;
+    }
+    *encoded = ptr;
+    return S_OK;
+}
+
+/***********************************************************************
+ *         DecodeRemotePointer   (kernelbase.@)
+ */
+HRESULT WINAPI DecodeRemotePointer( HANDLE process, PVOID ptr, PVOID *decoded )
+{
+    TRACE( "(%p, %p, %p)\n", process, ptr, decoded );
+    if (!decoded) return E_INVALIDARG;
+    if (process == GetCurrentProcess() || GetProcessId( process ) == GetCurrentProcessId())
+    {
+        *decoded = RtlDecodePointer( ptr );
+        return S_OK;
+    }
+    *decoded = ptr;
+    return S_OK;
+}
+
+/***********************************************************************
+ *         Feature Control / WIL / Test / WER / Diagnostics APIs
+ */
+BOOL WINAPI AreExternalFeatureDependenciesEnabled( UINT32 feature_id )
+{
+    TRACE( "(%u)\n", feature_id );
+    return FALSE;
+}
+
+void WINAPI ArmFeatureUsageSubscriberFlushNotification( void )
+{
+    TRACE( "()\n" );
+}
+
+void WINAPI LogFeatureProcessUsage( UINT32 feature_id, UINT32 usage, UINT32 flags )
+{
+    TRACE( "(%u, %u, %#x)\n", feature_id, usage, flags );
+}
+
+void WINAPI LogStagedFeatureUsage( UINT32 feature_id, UINT32 usage, UINT32 stage )
+{
+    TRACE( "(%u, %u, %u)\n", feature_id, usage, stage );
+}
+
+void WINAPI RecordFeatureUsage2( UINT32 feature_id, UINT32 reporting_kind, UINT32 reporting_options )
+{
+    TRACE( "(%u, %u, %u)\n", feature_id, reporting_kind, reporting_options );
+}
+
+void WINAPI SubscribeFeatureUsageFlush( void **subscription, void *callback )
+{
+    TRACE( "(%p, %p)\n", subscription, callback );
+    if (subscription) *subscription = NULL;
+}
+
+void WINAPI UnsubscribeFeatureUsageFlush( void *subscription )
+{
+    TRACE( "(%p)\n", subscription );
+}
+
+HRESULT WINAPI __FC_Query_Config( UINT32 feature_id, void *config, void *p3 )
+{
+    TRACE( "(%u, %p, %p)\n", feature_id, config, p3 );
+    return E_NOTIMPL;
+}
+
+ULONG WINAPI __FC_Query_System( void )
+{
+    TRACE( "()\n" );
+    return 0;
+}
+
+HRESULT WINAPI __FC_Report( UINT32 feature_id, UINT32 kind, UINT32 options, void *p4, void *p5, void *p6 )
+{
+    TRACE( "(%u, %u, %u, %p, %p, %p)\n", feature_id, kind, options, p4, p5, p6 );
+    return S_OK;
+}
+
+HRESULT WINAPI __FC_Subscribe( void *p1, void *p2, void *p3, void **sub )
+{
+    TRACE( "(%p, %p, %p, %p)\n", p1, p2, p3, sub );
+    if (sub) *sub = NULL;
+    return E_NOTIMPL;
+}
+
+void WINAPI __FC_Unsubscribe( void *sub )
+{
+    TRACE( "(%p)\n", sub );
+}
+
+void WINAPI WilFailureNotifyWatchers( UINT32 flags, const void *failure, void *context )
+{
+    TRACE( "(%#x, %p, %p)\n", flags, failure, context );
+}
+
+void WINAPI WilFailureWatcherResume( void *watcher )
+{
+    TRACE( "(%p)\n", watcher );
+}
+
+void * WINAPI WilFailureWatcherSubscribe( void *callback, void *context, DWORD flags, void *reserved )
+{
+    TRACE( "(%p, %p, %#lx, %p)\n", callback, context, flags, reserved );
+    return NULL;
+}
+
+void WINAPI WilFailureWatcherSuspend( void *watcher )
+{
+    TRACE( "(%p)\n", watcher );
+}
+
+void WINAPI WilFailureWatcherUnsubscribe( void *watcher )
+{
+    TRACE( "(%p)\n", watcher );
+}
+
+void WINAPI TestClose( HANDLE test )
+{
+    TRACE( "(%p)\n", test );
+}
+
+void WINAPI TestControlReporting( DWORD flags )
+{
+    TRACE( "(%#lx)\n", flags );
+}
+
+HANDLE WINAPI TestCreate( UINT32 test_id, DWORD options, UINT32 flags, UINT32 p4, const void *p5, GUID *instance_id )
+{
+    TRACE( "(%u, %#lx, %#x, %#x, %p, %p)\n", test_id, options, flags, p4, p5, instance_id );
+    if (instance_id) memset( instance_id, 0, sizeof(*instance_id) );
+    return NULL;
+}
+
+HANDLE WINAPI TestOpen( UINT32 test_id, DWORD options, UINT32 flags, const void *p4, GUID *instance_id )
+{
+    TRACE( "(%u, %#lx, %#x, %p, %p)\n", test_id, options, flags, p4, instance_id );
+    if (instance_id) memset( instance_id, 0, sizeof(*instance_id) );
+    return NULL;
+}
+
+BOOL WINAPI TestQueryData( HANDLE test, DWORD options, UINT32 known_data_seq, void *info )
+{
+    TRACE( "(%p, %#lx, %u, %p)\n", test, options, known_data_seq, info );
+    return FALSE;
+}
+
+void WINAPI TestRecoverResults( HANDLE test )
+{
+    TRACE( "(%p)\n", test );
+}
+
+void WINAPI TestReport( const void *report )
+{
+    TRACE( "(%p)\n", report );
+}
+
+void WINAPI TestUnlockData( HANDLE test, DWORD options, const void *data, void *info )
+{
+    TRACE( "(%p, %#lx, %p, %p)\n", test, options, data, info );
+}
+
+LONG WINAPI CveEventWrite( const WCHAR *cve_id, const WCHAR *additional_details )
+{
+    TRACE( "(%s, %s)\n", debugstr_w(cve_id), debugstr_w(additional_details) );
+    return ERROR_SUCCESS;
+}
+
+void WINAPI GuardCheckLongJumpTarget( void *target, BOOL is_eh )
+{
+    TRACE( "(%p, %u)\n", target, is_eh );
+}
+
+HRESULT WINAPI WerpNotifyLoadStringResource( HMODULE module, const WCHAR *str, HANDLE handle, DWORD flags )
+{
+    TRACE( "(%p, %s, %p, %#lx)\n", module, debugstr_w(str), handle, flags );
+    return E_NOTIMPL;
+}
+
+HRESULT WINAPI WerpNotifyUseStringResource( const WCHAR *str )
+{
+    TRACE( "(%s)\n", debugstr_w(str) );
+    return E_NOTIMPL;
+}
+
+DWORD WINAPI RaiseCustomSystemEventTrigger( const void *trigger_config )
+{
+    TRACE( "(%p)\n", trigger_config );
+    if (!trigger_config) return ERROR_INVALID_PARAMETER;
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}
+
+BOOL WINAPI KernelbasePostInit( void )
+{
+    TRACE( "()\n" );
+    return TRUE;
+}

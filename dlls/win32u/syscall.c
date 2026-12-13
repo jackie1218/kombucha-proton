@@ -31,11 +31,13 @@
 #include "ntgdi_private.h"
 #include "ntuser_private.h"
 #include "ntuser.h"
+#include "win32u_syscalls.h"
 #include "wine/unixlib.h"
 #include "win32syscalls.h"
 
 ULONG_PTR zero_bits = 0;
 
+#ifdef ALL_SYSCALL_STUBS
 static void stub_syscall( const char *name )
 {
     CONTEXT context = { .ContextFlags = CONTEXT_FULL };
@@ -60,6 +62,8 @@ static void stub_syscall( const char *name )
 
 #define SYSCALL_STUB(name) static void name(void) { stub_syscall( #name ); }
 ALL_SYSCALL_STUBS
+#undef SYSCALL_STUB
+#endif
 
 static ULONG_PTR syscalls[] =
 {
