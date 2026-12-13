@@ -1,6 +1,10 @@
 MODULE    = winsta.dll
+IMPORTLIB = winsta
+IMPORTS   = advapi32
 
 EXTRADLLFLAGS = -Wb,--prefer-native
 
 SOURCES = \
-	main.c
+	main.c \
+	server.c \
+	session.c

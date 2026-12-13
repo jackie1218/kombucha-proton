@@ -11,4 +11,5 @@ SOURCES = \
 	protocol.c \
 	socket.c \
 	unixlib.c \
-	version.rc
+	version.rc \
+	wah.c

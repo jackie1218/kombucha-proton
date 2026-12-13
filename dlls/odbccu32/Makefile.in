@@ -1,4 +1,5 @@
 MODULE    = odbccu32.dll
 
 SOURCES = \
+	main.c \
 	version.rc

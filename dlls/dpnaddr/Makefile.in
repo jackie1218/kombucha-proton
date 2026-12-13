@@ -2,4 +2,5 @@ MODULE    = dpnaddr.dll
 IMPORTS   = dpnet
 
 SOURCES = \
+	main.c \
 	version.rc

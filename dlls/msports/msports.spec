@@ -1,11 +1,11 @@
-@ stub ComDBClaimNextFreePort
-@ stub ComDBClaimPort
-@ stub ComDBClose
-@ stub ComDBGetCurrentPortUsage
-@ stub ComDBOpen
-@ stub ComDBReleasePort
-@ stub ComDBResizeDatabase
-@ stub ParallelPortPropPageProvider
-@ stub PortsClassInstaller
-@ stub SerialDisplayAdvancedSettings
-@ stub SerialPortPropPageProvider
+@ stdcall ComDBClaimNextFreePort(ptr ptr)
+@ stdcall ComDBClaimPort(ptr long long ptr)
+@ stdcall ComDBClose(long)
+@ stdcall ComDBGetCurrentPortUsage(ptr ptr long long ptr)
+@ stdcall ComDBOpen(ptr)
+@ stdcall ComDBReleasePort(ptr long)
+@ stdcall ComDBResizeDatabase(ptr long)
+@ stdcall ParallelPortPropPageProvider(ptr ptr long)
+@ stdcall PortsClassInstaller(long ptr ptr)
+@ stdcall SerialDisplayAdvancedSettings(ptr ptr ptr)
+@ stdcall SerialPortPropPageProvider(ptr ptr long)

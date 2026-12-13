@@ -5,5 +5,6 @@ UNIX_LIBS = $(PCSCLITE_LIBS)
 
 SOURCES = \
 	rsrc.rc \
+	scarddb.c \
 	unixlib.c \
 	winscard.c

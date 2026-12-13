@@ -1,4 +1,4 @@
-@ stub D3DX10CreateReduction
+@ stdcall D3DX10CreateReduction(ptr long ptr)
 @ stdcall D3DX10CreateThreadPump(long long ptr) d3dx10_43.D3DX10CreateThreadPump
 @ stdcall D3DX10CheckVersion(long long)
 @ stdcall D3DX10CompileFromFileA(str ptr ptr str str long long ptr ptr ptr ptr) d3dx10_43.D3DX10CompileFromFileA
@@ -6,7 +6,7 @@
 @ stdcall D3DX10CompileFromMemory(ptr long str ptr ptr str str long long ptr ptr ptr ptr) d3dx10_43.D3DX10CompileFromMemory
 @ stdcall D3DX10CompileFromResourceA(long str str ptr ptr str str long long ptr ptr ptr ptr) d3dx10_43.D3DX10CompileFromResourceA
 @ stdcall D3DX10CompileFromResourceW(long wstr wstr ptr ptr str str long long ptr ptr ptr ptr) d3dx10_43.D3DX10CompileFromResourceW
-@ stdcall D3DX10ComputeNormalMap(ptr long long long ptr) d3dx10_43.D3DX10ComputeNormalMap
+@ stdcall D3DX10ComputeNormalMap(ptr long long float ptr) d3dx10_43.D3DX10ComputeNormalMap
 @ stdcall D3DX10CreateAsyncCompilerProcessor(str ptr ptr str str long long ptr ptr ptr) d3dx10_43.D3DX10CreateAsyncCompilerProcessor
 @ stdcall D3DX10CreateAsyncEffectCreateProcessor(str ptr ptr str long long ptr ptr ptr ptr) d3dx10_43.D3DX10CreateAsyncEffectCreateProcessor
 @ stdcall D3DX10CreateAsyncEffectPoolCreateProcessor(str ptr ptr str long long ptr ptr ptr) d3dx10_43.D3DX10CreateAsyncEffectPoolCreateProcessor
@@ -48,8 +48,8 @@
 @ stdcall D3DX10CreateTextureFromMemory(ptr ptr long ptr ptr ptr ptr) d3dx10_43.D3DX10CreateTextureFromMemory
 @ stdcall D3DX10CreateTextureFromResourceA(ptr long str ptr ptr ptr ptr) d3dx10_43.D3DX10CreateTextureFromResourceA
 @ stdcall D3DX10CreateTextureFromResourceW(ptr long wstr ptr ptr ptr ptr) d3dx10_43.D3DX10CreateTextureFromResourceW
-@ stub D3DX10DisassembleEffect(ptr long ptr)
-@ stub D3DX10DisassembleShader(ptr long long str ptr)
+@ stdcall D3DX10DisassembleEffect(ptr long ptr)
+@ stdcall D3DX10DisassembleShader(ptr long long str ptr)
 @ stdcall D3DX10FilterTexture(ptr long long) d3dx10_43.D3DX10FilterTexture
 @ stdcall D3DX10GetFeatureLevel1(ptr ptr) d3dx10_43.D3DX10GetFeatureLevel1
 @ stdcall D3DX10GetImageInfoFromFileA(str ptr ptr ptr) d3dx10_43.D3DX10GetImageInfoFromFileA
@@ -58,16 +58,16 @@
 @ stdcall D3DX10GetImageInfoFromResourceA(long str ptr ptr ptr) d3dx10_43.D3DX10GetImageInfoFromResourceA
 @ stdcall D3DX10GetImageInfoFromResourceW(long wstr ptr ptr ptr) d3dx10_43.D3DX10GetImageInfoFromResourceW
 @ stdcall D3DX10LoadTextureFromTexture(ptr ptr ptr) d3dx10_43.D3DX10LoadTextureFromTexture
-@ stdcall D3DX10PreprocessShaderFromFileA(str ptr ptr ptr ptr ptr) d3dx10_43.D3DX10PreprocessShaderFromFileA
-@ stdcall D3DX10PreprocessShaderFromFileW(wstr ptr ptr ptr ptr ptr) d3dx10_43.D3DX10PreprocessShaderFromFileW
+@ stdcall D3DX10PreprocessShaderFromFileA(str ptr ptr ptr ptr ptr ptr) d3dx10_43.D3DX10PreprocessShaderFromFileA
+@ stdcall D3DX10PreprocessShaderFromFileW(wstr ptr ptr ptr ptr ptr ptr) d3dx10_43.D3DX10PreprocessShaderFromFileW
 @ stdcall D3DX10PreprocessShaderFromMemory(ptr long str ptr ptr ptr ptr ptr ptr) d3dx10_43.D3DX10PreprocessShaderFromMemory
-@ stdcall D3DX10PreprocessShaderFromResourceA(long str str ptr ptr ptr ptr ptr) d3dx10_43.D3DX10PreprocessShaderFromResourceA
-@ stdcall D3DX10PreprocessShaderFromResourceW(long wstr wstr ptr ptr ptr ptr ptr) d3dx10_43.D3DX10PreprocessShaderFromResourceW
-@ stub D3DX10ReflectShader(ptr long ptr)
+@ stdcall D3DX10PreprocessShaderFromResourceA(long str str ptr ptr ptr ptr ptr ptr) d3dx10_43.D3DX10PreprocessShaderFromResourceA
+@ stdcall D3DX10PreprocessShaderFromResourceW(long wstr wstr ptr ptr ptr ptr ptr ptr) d3dx10_43.D3DX10PreprocessShaderFromResourceW
+@ stdcall D3DX10ReflectShader(ptr long ptr)
 @ stdcall D3DX10SHProjectCubeMap(long ptr ptr ptr ptr) d3dx10_43.D3DX10SHProjectCubeMap
-@ stdcall D3DX10SaveTextureToFileA(ptr ptr str) d3dx10_43.D3DX10SaveTextureToFileA
-@ stdcall D3DX10SaveTextureToFileW(ptr ptr wstr) d3dx10_43.D3DX10SaveTextureToFileW
-@ stdcall D3DX10SaveTextureToMemory(ptr ptr ptr long) d3dx10_43.D3DX10SaveTextureToMemory
+@ stdcall D3DX10SaveTextureToFileA(ptr long str) d3dx10_43.D3DX10SaveTextureToFileA
+@ stdcall D3DX10SaveTextureToFileW(ptr long wstr) d3dx10_43.D3DX10SaveTextureToFileW
+@ stdcall D3DX10SaveTextureToMemory(ptr long ptr long) d3dx10_43.D3DX10SaveTextureToMemory
 @ stdcall D3DX10UnsetAllDeviceObjects(ptr) d3dx10_43.D3DX10UnsetAllDeviceObjects
 @ stdcall D3DXBoxBoundProbe(ptr ptr ptr ptr) d3dx10_43.D3DXBoxBoundProbe
 @ stdcall D3DXColorAdjustContrast(ptr ptr float) d3dx10_43.D3DXColorAdjustContrast

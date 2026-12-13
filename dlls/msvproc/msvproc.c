@@ -27,6 +27,8 @@
 #include "mfapi.h"
 #include "mfidl.h"
 #include "rpcproxy.h"
+#include "activation.h"
+#include "winstring.h"
 
 #include "wine/debug.h"
 
@@ -72,6 +74,22 @@ static const IClassFactoryVtbl video_processor_factory_vtbl =
 };
 
 static IClassFactory video_processor_factory = {&video_processor_factory_vtbl};
+
+/***********************************************************************
+ *              DllGetActivationFactory (msvproc.@)
+ */
+HRESULT WINAPI DllGetActivationFactory(HSTRING classid, IActivationFactory **factory)
+{
+    TRACE("classid %s, factory %p.\n", debugstr_hstring(classid), factory);
+
+    if (!factory)
+        return E_INVALIDARG;
+    *factory = NULL;
+    if (!classid)
+        return E_INVALIDARG;
+
+    return CLASS_E_CLASSNOTAVAILABLE;
+}
 
 /***********************************************************************
  *              DllGetClassObject (msvproc.@)

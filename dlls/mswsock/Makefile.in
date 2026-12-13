@@ -4,4 +4,5 @@ IMPORTS   = ws2_32
 
 SOURCES = \
 	mswsock.c \
-	version.rc
+	version.rc \
+	wsh.c

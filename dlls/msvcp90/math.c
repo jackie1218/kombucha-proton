@@ -2395,3 +2395,19 @@ float __cdecl std__XLgamma_float(float z)
 {
     return std__XLgamma_double(z);
 }
+
+/* ?_Sinh@?$_Ctr@N@std@@SANNN@Z
+   ?_Sinh@?$_Ctraits@N@std@@SANNN@Z
+   ?_Sinh@?$_Ctr@O@std@@SAOOO@Z
+   ?_Sinh@?$_Ctraits@O@std@@SAOOO@Z */
+double __cdecl _Sinh(double x, double y)
+{
+    return sinh(x) * y;
+}
+
+/* ?_Sinh@?$_Ctr@M@std@@SAMMM@Z
+   ?_Sinh@?$_Ctraits@M@std@@SAMMM@Z */
+float __cdecl _FSinh(float x, float y)
+{
+    return (float)(sinh(x) * y);
+}

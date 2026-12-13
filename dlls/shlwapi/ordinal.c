@@ -3982,19 +3982,13 @@ DWORD WINAPI GetUIVersion(void)
     return version;
 }
 
-/***********************************************************************
- *              ShellMessageBoxW [SHLWAPI.388]
- */
-INT WINAPIV ShellMessageBoxW( HINSTANCE hInstance, HWND hWnd, LPCWSTR lpText,
-	                      LPCWSTR lpCaption, UINT uType, ...)
+static INT shell_message_box_w_v( HINSTANCE hInstance, HWND hWnd, LPCWSTR lpText,
+                                  LPCWSTR lpCaption, UINT uType, va_list args )
 {
     WCHAR *szText = NULL, szTitle[100];
     LPCWSTR pszText, pszTitle = szTitle;
     LPWSTR pszTemp;
-    va_list args;
     int ret;
-
-    va_start(args, uType);
 
     TRACE("(%p,%p,%p,%p,%08x)\n", hInstance, hWnd, lpText, lpCaption, uType);
 
@@ -4016,7 +4010,6 @@ INT WINAPIV ShellMessageBoxW( HINSTANCE hInstance, HWND hWnd, LPCWSTR lpText,
         pszText = szText;
         if (!pszText) {
             WARN("Failed to load id %d\n", LOWORD(lpText));
-            va_end(args);
             return 0;
         }
     }
@@ -4026,12 +4019,42 @@ INT WINAPIV ShellMessageBoxW( HINSTANCE hInstance, HWND hWnd, LPCWSTR lpText,
     FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_STRING,
                    pszText, 0, 0, (LPWSTR)&pszTemp, 0, &args);
 
-    va_end(args);
-
     ret = MessageBoxW(hWnd, pszTemp, pszTitle, uType);
 
     free(szText);
     LocalFree(pszTemp);
+    return ret;
+}
+
+/***********************************************************************
+ *              ShellMessageBoxW [SHLWAPI.388]
+ */
+INT WINAPIV ShellMessageBoxW( HINSTANCE hInstance, HWND hWnd, LPCWSTR lpText,
+	                      LPCWSTR lpCaption, UINT uType, ...)
+{
+    va_list args;
+    int ret;
+
+    va_start(args, uType);
+    ret = shell_message_box_w_v(hInstance, hWnd, lpText, lpCaption, uType, args);
+    va_end(args);
+    return ret;
+}
+
+/***********************************************************************
+ *              ShellMessageBoxInternal [SHLWAPI.@]
+ */
+INT WINAPIV ShellMessageBoxInternal( HINSTANCE hInstance, HWND hWnd, DWORD flags,
+                                     LPCWSTR lpText, LPCWSTR lpCaption, UINT uType, ...)
+{
+    va_list args;
+    int ret;
+
+    TRACE("(%p,%p,%#lx,%p,%p,%08x)\n", hInstance, hWnd, flags, lpText, lpCaption, uType);
+
+    va_start(args, uType);
+    ret = shell_message_box_w_v(hInstance, hWnd, lpText, lpCaption, uType, args);
+    va_end(args);
     return ret;
 }
 
@@ -4457,6 +4480,62 @@ HRESULT WINAPI SHPropertyBag_ReadLONG(IPropertyBag *ppb, LPCWSTR pszPropName, LP
             hr = DISP_E_BADVARTYPE;
     }
     return hr;
+}
+
+/*************************************************************************
+ *      SHPropertyBag_ReadStrAlloc    [SHLWAPI.@]
+ */
+HRESULT WINAPI SHPropertyBag_ReadStrAlloc(IPropertyBag *ppb, LPCWSTR pszPropName, PWSTR *pValue)
+{
+    VARIANT var;
+    HRESULT hr;
+
+    TRACE("(%p, %s, %p)\n", ppb, debugstr_w(pszPropName), pValue);
+
+    if (!ppb || !pszPropName || !pValue)
+        return E_INVALIDARG;
+
+    *pValue = NULL;
+    VariantInit(&var);
+    V_VT(&var) = VT_BSTR;
+    hr = IPropertyBag_Read(ppb, pszPropName, &var, NULL);
+    if (SUCCEEDED(hr))
+    {
+        if (V_VT(&var) == VT_BSTR && V_BSTR(&var))
+            hr = SHStrDupW(V_BSTR(&var), pValue);
+        else
+            hr = DISP_E_BADVARTYPE;
+        VariantClear(&var);
+    }
+    return hr;
+}
+
+/*************************************************************************
+ *      SHPropertyBag_WriteBSTR    [SHLWAPI.@]
+ */
+HRESULT WINAPI SHPropertyBag_WriteBSTR(IPropertyBag *ppb, LPCWSTR pszPropName, BSTR value)
+{
+    VARIANT var;
+
+    TRACE("(%p, %s, %s)\n", ppb, debugstr_w(pszPropName), debugstr_w(value));
+
+    if (!ppb || !pszPropName)
+        return E_INVALIDARG;
+
+    V_VT(&var) = VT_BSTR;
+    V_BSTR(&var) = value;
+    return IPropertyBag_Write(ppb, pszPropName, &var);
+}
+
+/*************************************************************************
+ *      SHRunIndirectRegClientCommand    [SHLWAPI.467]
+ */
+HRESULT WINAPI SHRunIndirectRegClientCommand(HWND hwnd, LPCWSTR client_type)
+{
+    FIXME("(%p, %s) stub\n", hwnd, debugstr_w(client_type));
+    if (!client_type)
+        return E_INVALIDARG;
+    return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
 }
 
 /* return flags for SHGetObjectCompatFlags, names derived from registry value names */

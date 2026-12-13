@@ -1,8 +1,9 @@
 MODULE    = mapi32.dll
 IMPORTLIB = mapi32
-IMPORTS   = uuid shlwapi shell32 user32 advapi32
+IMPORTS   = uuid ole32 shlwapi shell32 user32 advapi32
 
 SOURCES = \
+	exports.c \
 	imalloc.c \
 	mapi32.rc \
 	mapi32_main.c \

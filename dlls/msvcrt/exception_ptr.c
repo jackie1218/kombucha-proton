@@ -50,7 +50,7 @@ __ASM_GLOBAL_FUNC( call_dtor,
                    "ret" )
 #endif
 
-#if _MSVCR_VER >= 100
+#if _MSVCR_VER == 0 || _MSVCR_VER >= 100
 
 WINE_DEFAULT_DEBUG_CHANNEL(msvcrt);
 
@@ -189,7 +189,7 @@ void __cdecl __ExceptionPtrCurrentException(exception_ptr *ep)
     exception_ptr_from_record(ep, msvcrt_get_thread_data()->exc_record);
 }
 
-#if _MSVCR_VER >= 110
+#if _MSVCR_VER == 0 || _MSVCR_VER >= 110
 /*********************************************************************
  * ?__ExceptionPtrToBool@@YA_NPBX@Z
  * ?__ExceptionPtrToBool@@YA_NPEBX@Z
@@ -245,3 +245,14 @@ bool __cdecl __ExceptionPtrCompare(const exception_ptr *ep1, const exception_ptr
 #endif
 
 #endif /* _MSVCR_VER >= 100 */
+
+/*********************************************************************
+ * ?__ExceptionPtrSwap@@YAXPAX0@Z
+ * ?__ExceptionPtrSwap@@YAXPEAX0@Z
+ */
+void __cdecl __ExceptionPtrSwap(exception_ptr *a, exception_ptr *b)
+{
+    exception_ptr tmp = *a;
+    *a = *b;
+    *b = tmp;
+}

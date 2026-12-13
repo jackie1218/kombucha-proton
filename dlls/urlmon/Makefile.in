@@ -1,6 +1,6 @@
 MODULE    = urlmon.dll
 IMPORTLIB = urlmon
-IMPORTS   = uuid ole32 oleaut32 shell32 rpcrt4 shlwapi wininet user32 advapi32
+IMPORTS   = iertutil uuid ole32 oleaut32 shell32 rpcrt4 shlwapi wininet user32 advapi32
 DELAYIMPORTS = advpack
 
 SOURCES = \
@@ -9,6 +9,7 @@ SOURCES = \
 	binding.c \
 	bindprot.c \
 	download.c \
+	exports.c \
 	file.c \
 	format.c \
 	ftp.c \

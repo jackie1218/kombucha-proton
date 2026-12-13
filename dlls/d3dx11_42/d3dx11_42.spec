@@ -2,16 +2,16 @@
 @ stdcall -import D3DX11CompileFromFileA(str ptr ptr str str long long ptr ptr ptr ptr)
 @ stdcall -import D3DX11CompileFromFileW(wstr ptr ptr str str long long ptr ptr ptr ptr)
 @ stdcall -import D3DX11CompileFromMemory(ptr long str ptr ptr str str long long ptr ptr ptr ptr)
-@ stub D3DX11CompileFromResourceA
-@ stub D3DX11CompileFromResourceW
-@ stub D3DX11ComputeNormalMap
-@ stub D3DX11CreateAsyncCompilerProcessor
+@ stdcall D3DX11CompileFromResourceA(long str str ptr ptr str str long long ptr ptr ptr ptr) d3dx11_43.D3DX11CompileFromResourceA
+@ stdcall D3DX11CompileFromResourceW(long wstr wstr ptr ptr str str long long ptr ptr ptr ptr) d3dx11_43.D3DX11CompileFromResourceW
+@ stdcall D3DX11ComputeNormalMap(ptr ptr long long float ptr) d3dx11_43.D3DX11ComputeNormalMap
+@ stdcall D3DX11CreateAsyncCompilerProcessor(str ptr ptr str str long long ptr ptr ptr) d3dx11_43.D3DX11CreateAsyncCompilerProcessor
 @ stdcall -import D3DX11CreateAsyncFileLoaderA(str ptr)
 @ stdcall -import D3DX11CreateAsyncFileLoaderW(wstr ptr)
 @ stdcall -import D3DX11CreateAsyncMemoryLoader(ptr long ptr)
 @ stdcall -import D3DX11CreateAsyncResourceLoaderA(long str ptr)
 @ stdcall -import D3DX11CreateAsyncResourceLoaderW(long wstr ptr)
-@ stub D3DX11CreateAsyncShaderPreprocessProcessor
+@ stdcall D3DX11CreateAsyncShaderPreprocessProcessor(str ptr ptr ptr ptr ptr) d3dx11_43.D3DX11CreateAsyncShaderPreprocessProcessor
 @ stdcall -import D3DX11CreateAsyncShaderResourceViewProcessor(ptr ptr ptr)
 @ stdcall -import D3DX11CreateAsyncTextureInfoProcessor(ptr ptr)
 @ stdcall -import D3DX11CreateAsyncTextureProcessor(ptr ptr ptr)
@@ -33,12 +33,12 @@
 @ stdcall -import D3DX11GetImageInfoFromResourceA(long str ptr ptr ptr)
 @ stdcall -import D3DX11GetImageInfoFromResourceW(long wstr ptr ptr ptr)
 @ stdcall -import D3DX11LoadTextureFromTexture(ptr ptr ptr ptr)
-@ stub D3DX11PreprocessShaderFromFileA
-@ stub D3DX11PreprocessShaderFromFileW
-@ stub D3DX11PreprocessShaderFromMemory
-@ stub D3DX11PreprocessShaderFromResourceA
-@ stub D3DX11PreprocessShaderFromResourceW
-@ stub D3DX11SHProjectCubeMap
+@ stdcall D3DX11PreprocessShaderFromFileA(str ptr ptr ptr ptr ptr ptr) d3dx11_43.D3DX11PreprocessShaderFromFileA
+@ stdcall D3DX11PreprocessShaderFromFileW(wstr ptr ptr ptr ptr ptr ptr) d3dx11_43.D3DX11PreprocessShaderFromFileW
+@ stdcall D3DX11PreprocessShaderFromMemory(ptr long str ptr ptr ptr ptr ptr ptr) d3dx11_43.D3DX11PreprocessShaderFromMemory
+@ stdcall D3DX11PreprocessShaderFromResourceA(long str str ptr ptr ptr ptr ptr ptr) d3dx11_43.D3DX11PreprocessShaderFromResourceA
+@ stdcall D3DX11PreprocessShaderFromResourceW(long wstr wstr ptr ptr ptr ptr ptr ptr) d3dx11_43.D3DX11PreprocessShaderFromResourceW
+@ stdcall D3DX11SHProjectCubeMap(ptr long ptr ptr ptr ptr) d3dx11_43.D3DX11SHProjectCubeMap
 @ stdcall -import D3DX11SaveTextureToFileA(ptr ptr long str)
 @ stdcall -import D3DX11SaveTextureToFileW(ptr ptr long wstr)
 @ stdcall -import D3DX11SaveTextureToMemory(ptr ptr long ptr long)

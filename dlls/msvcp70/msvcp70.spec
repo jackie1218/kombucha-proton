@@ -2032,7 +2032,7 @@
 @ extern ??_7?$numpunct@G@std@@6B@ numpunct_short_vtable
 @ extern ??_7?$numpunct@_W@std@@6B@ numpunct_wchar_vtable
 @ extern ??_7?$time_get@DV?$istreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@6B@ time_get_char_vtable
-# extern ??_7?$time_get@GV?$istreambuf_iterator@GU?$char_traits@G@std@@@std@@@std@@6B@
+@ extern ??_7?$time_get@GV?$istreambuf_iterator@GU?$char_traits@G@std@@@std@@@std@@6B@ msvcp100.??_7?$time_get@GV?$istreambuf_iterator@GU?$char_traits@G@std@@@std@@@std@@6B@
 @ extern ??_7?$time_get@_WV?$istreambuf_iterator@_WU?$char_traits@_W@std@@@std@@@std@@6B@ time_get_wchar_vtable
 @ extern ??_7?$time_put@DV?$ostreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@6B@ time_put_char_vtable
 @ extern ??_7?$time_put@GV?$ostreambuf_iterator@GU?$char_traits@G@std@@@std@@@std@@6B@ time_put_short_vtable
@@ -2043,7 +2043,7 @@
 @ extern ??_7ios_base@std@@6B@ ios_base_vtable
 # extern ??_7messages_base@std@@6B@
 # extern ??_7money_base@std@@6B@
-# extern ??_7time_base@std@@6B@
+@ extern ??_7time_base@std@@6B@ msvcp100.??_7time_base@std@@6B@
 @ extern ??_8?$basic_fstream@DU?$char_traits@D@std@@@std@@7B?$basic_istream@DU?$char_traits@D@std@@@1@@ basic_fstream_char_vbtable1
 @ extern ??_8?$basic_fstream@DU?$char_traits@D@std@@@std@@7B?$basic_ostream@DU?$char_traits@D@std@@@1@@ basic_fstream_char_vbtable2
 @ extern ??_8?$basic_fstream@GU?$char_traits@G@std@@@std@@7B?$basic_istream@GU?$char_traits@G@std@@@1@@ basic_fstream_wchar_vbtable1
@@ -2789,7 +2789,7 @@
 @ thiscall -arch=i386 ?_Init@strstreambuf@std@@IAEXHPAD0H@Z(ptr long ptr ptr long) strstreambuf__Init
 @ cdecl -arch=win64 ?_Init@strstreambuf@std@@IEAAX_JPEAD1H@Z(ptr long ptr ptr long) strstreambuf__Init
 @ extern ?_Init_cnt@Init@ios_base@std@@0HA ios_base_Init__Init_cnt
-# extern ?_Init_cnt@_UShinit@std@@0HA
+@ extern ?_Init_cnt@_UShinit@std@@0HA msvcp100.?_Init_cnt@_UShinit@std@@0HA
 @ extern ?_Init_cnt@_Winit@std@@0HA _Winit__Init_cnt
 @ cdecl -arch=arm ?_Initcvt@?$basic_filebuf@DU?$char_traits@D@std@@@std@@IAAXPAV?$codecvt@DDH@2@@Z(ptr ptr) basic_filebuf_char__Initcvt_cvt
 @ thiscall -arch=i386 ?_Initcvt@?$basic_filebuf@DU?$char_traits@D@std@@@std@@IAEXPAV?$codecvt@DDH@2@@Z(ptr ptr) basic_filebuf_char__Initcvt_cvt
@@ -4882,21 +4882,21 @@
 @ extern ?id@?$ctype@D@std@@2V0locale@2@A ctype_char_id
 @ extern ?id@?$ctype@G@std@@2V0locale@2@A ctype_short_id
 @ extern ?id@?$ctype@_W@std@@2V0locale@2@A ctype_wchar_id
-# extern ?id@?$messages@D@std@@2V0locale@2@A
-# extern ?id@?$messages@G@std@@2V0locale@2@A
-# extern ?id@?$messages@_W@std@@2V0locale@2@A
-# extern ?id@?$money_get@DV?$istreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@2V0locale@2@A
-# extern ?id@?$money_get@GV?$istreambuf_iterator@GU?$char_traits@G@std@@@std@@@std@@2V0locale@2@A
-# extern ?id@?$money_get@_WV?$istreambuf_iterator@_WU?$char_traits@_W@std@@@std@@@std@@2V0locale@2@A
-# extern ?id@?$money_put@DV?$ostreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@2V0locale@2@A
-# extern ?id@?$money_put@GV?$ostreambuf_iterator@GU?$char_traits@G@std@@@std@@@std@@2V0locale@2@A
-# extern ?id@?$money_put@_WV?$ostreambuf_iterator@_WU?$char_traits@_W@std@@@std@@@std@@2V0locale@2@A
-# extern ?id@?$moneypunct@D$00@std@@2V0locale@2@A
-# extern ?id@?$moneypunct@D$0A@@std@@2V0locale@2@A
-# extern ?id@?$moneypunct@G$00@std@@2V0locale@2@A
-# extern ?id@?$moneypunct@G$0A@@std@@2V0locale@2@A
-# extern ?id@?$moneypunct@_W$00@std@@2V0locale@2@A
-# extern ?id@?$moneypunct@_W$0A@@std@@2V0locale@2@A
+@ extern ?id@?$messages@D@std@@2V0locale@2@A msvcp100.?id@?$messages@D@std@@2V0locale@2@A
+@ extern ?id@?$messages@G@std@@2V0locale@2@A msvcp100.?id@?$messages@G@std@@2V0locale@2@A
+@ extern ?id@?$messages@_W@std@@2V0locale@2@A msvcp100.?id@?$messages@_W@std@@2V0locale@2@A
+@ extern ?id@?$money_get@DV?$istreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@2V0locale@2@A msvcp100.?id@?$money_get@DV?$istreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@2V0locale@2@A
+@ extern ?id@?$money_get@GV?$istreambuf_iterator@GU?$char_traits@G@std@@@std@@@std@@2V0locale@2@A msvcp100.?id@?$money_get@GV?$istreambuf_iterator@GU?$char_traits@G@std@@@std@@@std@@2V0locale@2@A
+@ extern ?id@?$money_get@_WV?$istreambuf_iterator@_WU?$char_traits@_W@std@@@std@@@std@@2V0locale@2@A msvcp100.?id@?$money_get@_WV?$istreambuf_iterator@_WU?$char_traits@_W@std@@@std@@@std@@2V0locale@2@A
+@ extern ?id@?$money_put@DV?$ostreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@2V0locale@2@A msvcp100.?id@?$money_put@DV?$ostreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@2V0locale@2@A
+@ extern ?id@?$money_put@GV?$ostreambuf_iterator@GU?$char_traits@G@std@@@std@@@std@@2V0locale@2@A msvcp100.?id@?$money_put@GV?$ostreambuf_iterator@GU?$char_traits@G@std@@@std@@@std@@2V0locale@2@A
+@ extern ?id@?$money_put@_WV?$ostreambuf_iterator@_WU?$char_traits@_W@std@@@std@@@std@@2V0locale@2@A msvcp100.?id@?$money_put@_WV?$ostreambuf_iterator@_WU?$char_traits@_W@std@@@std@@@std@@2V0locale@2@A
+@ extern ?id@?$moneypunct@D$00@std@@2V0locale@2@A msvcp100.?id@?$moneypunct@D$00@std@@2V0locale@2@A
+@ extern ?id@?$moneypunct@D$0A@@std@@2V0locale@2@A msvcp100.?id@?$moneypunct@D$0A@@std@@2V0locale@2@A
+@ extern ?id@?$moneypunct@G$00@std@@2V0locale@2@A msvcp100.?id@?$moneypunct@G$00@std@@2V0locale@2@A
+@ extern ?id@?$moneypunct@G$0A@@std@@2V0locale@2@A msvcp100.?id@?$moneypunct@G$0A@@std@@2V0locale@2@A
+@ extern ?id@?$moneypunct@_W$00@std@@2V0locale@2@A msvcp100.?id@?$moneypunct@_W$00@std@@2V0locale@2@A
+@ extern ?id@?$moneypunct@_W$0A@@std@@2V0locale@2@A msvcp100.?id@?$moneypunct@_W$0A@@std@@2V0locale@2@A
 @ extern ?id@?$num_get@DV?$istreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@2V0locale@2@A num_get_char_id
 @ extern ?id@?$num_get@GV?$istreambuf_iterator@GU?$char_traits@G@std@@@std@@@std@@2V0locale@2@A num_get_short_id
 @ extern ?id@?$num_get@_WV?$istreambuf_iterator@_WU?$char_traits@_W@std@@@std@@@std@@2V0locale@2@A num_get_wchar_id
@@ -4907,7 +4907,7 @@
 @ extern ?id@?$numpunct@G@std@@2V0locale@2@A numpunct_short_id
 @ extern ?id@?$numpunct@_W@std@@2V0locale@2@A numpunct_wchar_id
 @ extern ?id@?$time_get@DV?$istreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@2V0locale@2@A time_get_char_id
-# extern ?id@?$time_get@GV?$istreambuf_iterator@GU?$char_traits@G@std@@@std@@@std@@2V0locale@2@A
+@ extern ?id@?$time_get@GV?$istreambuf_iterator@GU?$char_traits@G@std@@@std@@@std@@2V0locale@2@A msvcp100.?id@?$time_get@GV?$istreambuf_iterator@GU?$char_traits@G@std@@@std@@@std@@2V0locale@2@A
 @ extern ?id@?$time_get@_WV?$istreambuf_iterator@_WU?$char_traits@_W@std@@@std@@@std@@2V0locale@2@A time_get_wchar_id
 @ extern ?id@?$time_put@DV?$ostreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@2V0locale@2@A time_put_char_id
 @ extern ?id@?$time_put@GV?$ostreambuf_iterator@GU?$char_traits@G@std@@@std@@@std@@2V0locale@2@A time_put_short_id
@@ -5091,12 +5091,12 @@
 @ thiscall -arch=i386 ?insert@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEXV?$_Ptrit@_WHPA_WAA_WPA_WAA_W@2@PB_W1@Z(ptr ptr ptr ptr) basic_string_wchar_insert_iter_ptr_ptr
 @ cdecl -arch=arm ?insert@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAAXV?$_Ptrit@_WHPA_WAA_WPA_WAA_W@2@V?$_Ptrit@_WHPB_WAB_WPA_WAA_W@2@1@Z(ptr ptr ptr ptr) basic_string_wchar_insert_iter_beg_end
 @ thiscall -arch=i386 ?insert@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEXV?$_Ptrit@_WHPA_WAA_WPA_WAA_W@2@V?$_Ptrit@_WHPB_WAB_WPA_WAA_W@2@1@Z(ptr ptr ptr ptr) basic_string_wchar_insert_iter_beg_end
-# extern ?intl@?$moneypunct@D$00@std@@2_NB
-# extern ?intl@?$moneypunct@D$0A@@std@@2_NB
-# extern ?intl@?$moneypunct@G$00@std@@2_NB
-# extern ?intl@?$moneypunct@G$0A@@std@@2_NB
-# extern ?intl@?$moneypunct@_W$00@std@@2_NB
-# extern ?intl@?$moneypunct@_W$0A@@std@@2_NB
+@ extern ?intl@?$moneypunct@D$00@std@@2_NB msvcp100.?intl@?$moneypunct@D$00@std@@2_NB
+@ extern ?intl@?$moneypunct@D$0A@@std@@2_NB msvcp100.?intl@?$moneypunct@D$0A@@std@@2_NB
+@ extern ?intl@?$moneypunct@G$00@std@@2_NB msvcp100.?intl@?$moneypunct@G$00@std@@2_NB
+@ extern ?intl@?$moneypunct@G$0A@@std@@2_NB msvcp100.?intl@?$moneypunct@G$0A@@std@@2_NB
+@ extern ?intl@?$moneypunct@_W$00@std@@2_NB msvcp100.?intl@?$moneypunct@_W$00@std@@2_NB
+@ extern ?intl@?$moneypunct@_W$0A@@std@@2_NB msvcp100.?intl@?$moneypunct@_W$0A@@std@@2_NB
 @ cdecl -arch=arm ?ipfx@?$basic_istream@DU?$char_traits@D@std@@@std@@QAA_N_N@Z(ptr long) basic_istream_char_ipfx
 @ thiscall -arch=i386 ?ipfx@?$basic_istream@DU?$char_traits@D@std@@@std@@QAE_N_N@Z(ptr long) basic_istream_char_ipfx
 @ cdecl -arch=win64 ?ipfx@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA_N_N@Z(ptr long) basic_istream_char_ipfx
@@ -6932,11 +6932,11 @@
 @ cdecl _FExp(ptr float long)
 @ extern _FInf
 @ extern _FNan
-# extern _FRteps
+@ extern _FRteps msvcp100._FRteps
 @ stub _FSinh
 @ extern _FSnan
-# extern _FXbig
-# extern _FZero
+@ extern _FXbig msvcp100._FXbig
+@ extern _FZero msvcp110._FZero
 @ cdecl -norelay _Getcoll()
 @ cdecl -norelay _Getctype()
 @ cdecl -norelay _Getcvt()
@@ -6953,15 +6953,15 @@
 @ extern _LInf
 @ extern _LNan
 @ stub _LPoly
-# extern _LRteps
+@ extern _LRteps msvcp100._LRteps
 @ stub _LSinh
 @ extern _LSnan
-# extern _LXbig
+@ extern _LXbig msvcp100._LXbig
 @ extern _LZero
 @ cdecl _Mbrtowc(ptr ptr long ptr ptr)
 @ extern _Nan
 @ stub _Poly
-# extern _Rteps
+@ extern _Rteps msvcp100._Rteps
 @ stub _Sinh
 @ extern _Snan
 @ cdecl _Stod(ptr ptr long)
@@ -6974,8 +6974,8 @@
 @ cdecl _Wcrtomb(ptr long ptr ptr)
 @ cdecl _Wcscoll(ptr ptr ptr ptr ptr)
 @ cdecl _Wcsxfrm(ptr ptr ptr ptr ptr)
-# extern _Xbig
-# extern _Zero
+@ extern _Xbig msvcp100._Xbig
+@ extern _Zero msvcp110._Zero
 @ stub __Wcrtomb_lk
 @ cdecl btowc(long)
 @ cdecl mbrlen(ptr long ptr)

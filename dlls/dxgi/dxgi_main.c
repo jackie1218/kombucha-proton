@@ -133,6 +133,15 @@ static HRESULT register_d3d10core_layers(HMODULE d3d10core)
 }
 
 HRESULT WINAPI DXGID3D10CreateDevice(HMODULE d3d10core, IDXGIFactory *factory, IDXGIAdapter *adapter,
+        unsigned int flags, const void *reserved, void **device)
+{
+    TRACE("d3d10core %p, factory %p, adapter %p, flags %#x, reserved %p, device %p.\n",
+            d3d10core, factory, adapter, flags, reserved, device);
+
+    return E_NOTIMPL;
+}
+
+HRESULT WINAPI __wine_dxgi_d3d10_create_device(HMODULE d3d10core, IDXGIFactory *factory, IDXGIAdapter *adapter,
         unsigned int flags, const D3D_FEATURE_LEVEL *feature_levels, unsigned int level_count, void **device)
 {
     struct layer_get_size_args get_size_args;
@@ -249,4 +258,89 @@ HRESULT WINAPI DXGIGetDebugInterface1(UINT flags, REFIID iid, void **debug)
 
     WARN("Returning DXGI_ERROR_SDK_COMPONENT_MISSING.\n");
     return DXGI_ERROR_SDK_COMPONENT_MISSING;
+}
+
+HRESULT WINAPI DXGIDeclareAdapterRemovalSupport(void)
+{
+    TRACE(".\n");
+    return S_OK;
+}
+
+HRESULT WINAPI DXGIDisableVBlankVirtualization(void)
+{
+    TRACE(".\n");
+    return S_OK;
+}
+
+HRESULT WINAPI PIXBeginCapture(DWORD flags, void *params)
+{
+    TRACE("flags %#lx, params %p.\n", flags, params);
+    return S_OK;
+}
+
+HRESULT WINAPI PIXEndCapture(BOOL discard)
+{
+    TRACE("discard %d.\n", discard);
+    return S_OK;
+}
+
+DWORD WINAPI PIXGetCaptureState(void)
+{
+    TRACE(".\n");
+    return 0;
+}
+
+void WINAPI SetAppCompatStringPointer(SIZE_T length, const char *compat_string)
+{
+    TRACE("length %Iu, compat_string %s.\n", length, debugstr_an(compat_string, length));
+}
+
+HRESULT WINAPI UpdateHMDEmulationStatus(BOOL enabled)
+{
+    TRACE("enabled %d.\n", enabled);
+    return S_OK;
+}
+
+HRESULT WINAPI ApplyCompatResolutionQuirking(void *a1, void *a2)
+{
+    FIXME("(%p, %p): stub\n", a1, a2);
+    return S_OK;
+}
+
+BOOL WINAPI CompatString(const char *name, SIZE_T *size, char *buf, BOOL flag)
+{
+    FIXME("(%s, %p, %p, %d): stub\n", debugstr_a(name), size, buf, flag);
+    if (size) *size = 0;
+    return FALSE;
+}
+
+BOOL WINAPI CompatValue(const char *name, UINT64 *value)
+{
+    FIXME("(%s, %p): stub\n", debugstr_a(name), value);
+    if (value) *value = 0;
+    return FALSE;
+}
+
+void WINAPI DXGIDumpJournal(void *callback)
+{
+    FIXME("(%p): stub\n", callback);
+}
+
+HRESULT WINAPI DXGID3D10CreateLayeredDevice(void *unk, DWORD flags, void *layer_args, DWORD arg_size, void **device)
+{
+    FIXME("(%p, %#lx, %p, %lu, %p): stub\n", unk, flags, layer_args, arg_size, device);
+    if (device) *device = NULL;
+    return E_NOTIMPL;
+}
+
+SIZE_T WINAPI DXGID3D10GetLayeredDeviceSize(const void *layers, UINT num_layers)
+{
+    FIXME("(%p, %u): stub\n", layers, num_layers);
+    return 0;
+}
+
+HRESULT WINAPI DXGIReportAdapterConfiguration(void *config)
+{
+    FIXME("(%p): stub\n", config);
+    return S_OK;
 }

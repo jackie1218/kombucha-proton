@@ -3,5 +3,6 @@ IMPORTS   = hid setupapi advapi32 user32
 PARENTSRC = ../xinput1_3
 
 SOURCES = \
+	audio.c \
 	main.c \
 	version.rc

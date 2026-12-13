@@ -6,6 +6,7 @@ EXTRAINCL = $(ZLIB_PE_CFLAGS)
 DELAYIMPORTS = secur32 crypt32 cryptui dhcpcsvc iphlpapi
 
 SOURCES = \
+	appcache.c \
 	cookie.c \
 	dialogs.c \
 	ftp.c \

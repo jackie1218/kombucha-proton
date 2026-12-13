@@ -1088,3 +1088,14 @@ HRESULT WINAPI SHCreateDataObject(PCIDLIST_ABSOLUTE pidl_folder, UINT count, PCU
     FIXME("%p %d %p %p %s %p: stub\n", pidl_folder, count, pidl_array, object, debugstr_guid(riid), ppv);
     return E_NOTIMPL;
 }
+
+/***********************************************************************
+ *              SHEvaluateSystemCommandTemplate (SHELL32.@)
+ */
+HRESULT WINAPI SHEvaluateSystemCommandTemplate(PCWSTR cmdtemplate, PWSTR *application,
+                                               PWSTR *commandline, PWSTR *parameters)
+{
+    FIXME("(%s %p %p %p) stub!\n", debugstr_w(cmdtemplate), application,
+           commandline, parameters);
+    return E_NOTIMPL;
+}

@@ -13,7 +13,7 @@
 @ stdcall BCryptDuplicateKey(ptr ptr ptr long long) bcrypt.BCryptDuplicateKey
 @ stdcall BCryptEncrypt(ptr ptr long ptr ptr long ptr long ptr long) bcrypt.BCryptEncrypt
 @ stdcall BCryptEnumAlgorithms(long ptr ptr long) bcrypt.BCryptEnumAlgorithms
-@ stub BCryptEnumProviders
+@ stdcall BCryptEnumProviders(wstr ptr ptr long) bcrypt.BCryptEnumProviders
 @ stdcall BCryptExportKey(ptr ptr wstr ptr long ptr long) bcrypt.BCryptExportKey
 @ stdcall BCryptFinalizeKeyPair(ptr long) bcrypt.BCryptFinalizeKeyPair
 @ stdcall BCryptFinishHash(ptr ptr long long) bcrypt.BCryptFinishHash
@@ -30,13 +30,13 @@
 @ stdcall BCryptKeyDerivation(ptr ptr ptr long ptr long) bcrypt.BCryptKeyDerivation
 @ stdcall BCryptOpenAlgorithmProvider(ptr wstr wstr long) bcrypt.BCryptOpenAlgorithmProvider
 @ stdcall BCryptProcessMultiOperations(ptr long ptr long long) bcrypt.BCryptProcessMultiOperations
-@ stub BCryptRegisterConfigChangeNotify
+@ stdcall BCryptRegisterConfigChangeNotify(ptr) bcrypt.BCryptRegisterConfigChangeNotify
 @ stdcall BCryptRegisterProvider(wstr long ptr) bcrypt.BCryptRegisterProvider
 @ stdcall BCryptResolveProviders(wstr long wstr wstr long long ptr ptr) bcrypt.BCryptResolveProviders
 @ stdcall BCryptSecretAgreement(ptr ptr ptr long) bcrypt.BCryptSecretAgreement
 @ stdcall BCryptSetProperty(ptr wstr ptr long long) bcrypt.BCryptSetProperty
 @ stdcall BCryptSignHash(ptr ptr ptr long ptr long ptr long) bcrypt.BCryptSignHash
-@ stub BCryptUnregisterConfigChangeNotify
+@ stdcall BCryptUnregisterConfigChangeNotify(ptr) bcrypt.BCryptUnregisterConfigChangeNotify
 @ stdcall BCryptUnregisterProvider(wstr) bcrypt.BCryptUnregisterProvider
 @ stdcall BCryptVerifySignature(ptr ptr ptr long ptr long long) bcrypt.BCryptVerifySignature
 @ stub CngGetFipsAlgorithmMode
@@ -45,17 +45,17 @@
 @ stub EntropyRegisterCallback
 @ stub EntropyRegisterSource
 @ stub EntropyUnregisterSource
-@ stub SslDecrementProviderReferenceCount
-@ stub SslDecryptPacket
-@ stub SslEncryptPacket
-@ stub SslExportKey
-@ stub SslExportKeyingMaterial
-@ stub SslFreeObject
-@ stub SslImportKey
-@ stub SslIncrementProviderReferenceCount
-@ stub SslLookupCipherLengths
-@ stub SslLookupCipherSuiteInfo
-@ stub SslOpenProvider
+@ stdcall SslDecrementProviderReferenceCount(ptr) ncrypt.SslDecrementProviderReferenceCount
+@ stdcall SslDecryptPacket(ptr ptr ptr long ptr long ptr int64 long) ncrypt.SslDecryptPacket
+@ stdcall SslEncryptPacket(ptr ptr ptr long ptr long ptr int64 long long) ncrypt.SslEncryptPacket
+@ stdcall SslExportKey(ptr ptr wstr ptr long ptr long) ncrypt.SslExportKey
+@ stdcall SslExportKeyingMaterial(ptr ptr str ptr long ptr long ptr long long) ncrypt.SslExportKeyingMaterial
+@ stdcall SslFreeObject(ptr long) ncrypt.SslFreeObject
+@ stdcall SslImportKey(ptr ptr wstr ptr long long) ncrypt.SslImportKey
+@ stdcall SslIncrementProviderReferenceCount(ptr) ncrypt.SslIncrementProviderReferenceCount
+@ stdcall SslLookupCipherLengths(ptr long long long ptr long long) ncrypt.SslLookupCipherLengths
+@ stdcall SslLookupCipherSuiteInfo(ptr long long long ptr long) ncrypt.SslLookupCipherSuiteInfo
+@ stdcall SslOpenProvider(ptr wstr long) ncrypt.SslOpenProvider
 @ stub SymCrypt802_11SaeCustomCommitCreate
 @ stub SymCrypt802_11SaeCustomCommitProcess
 @ stub SymCrypt802_11SaeCustomDestroy

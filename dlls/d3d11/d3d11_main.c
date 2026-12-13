@@ -104,20 +104,45 @@ HRESULT WINAPI D3D11CoreRegisterLayers(void)
     return S_OK;
 }
 
-HRESULT WINAPI D3D11CoreCreateDevice(IDXGIFactory *factory, IDXGIAdapter *adapter, UINT flags,
-        const D3D_FEATURE_LEVEL *feature_levels, UINT levels, ID3D11Device **device)
+HRESULT WINAPI D3D11CoreCreateDevice(IDXGIFactory *factory, IDXGIAdapter *adapter,
+        D3D_DRIVER_TYPE driver_type, HMODULE swrast, UINT flags,
+        const D3D_FEATURE_LEVEL *feature_levels, UINT levels, UINT sdk_version,
+        ID3D11Device **device, D3D_FEATURE_LEVEL *obtained_feature_level)
 {
     struct d3d_device *d3d_device;
     IUnknown *dxgi_device;
     HMODULE d3d11;
     HRESULT hr;
 
-    TRACE("factory %p, adapter %p, flags %#x, feature_levels %p, levels %u, device %p.\n",
-            factory, adapter, flags, feature_levels, levels, device);
+    TRACE("factory %p, adapter %p, driver_type %#x, swrast %p, flags %#x, feature_levels %p, "
+            "levels %u, sdk_version %u, device %p, obtained_feature_level %p.\n",
+            factory, adapter, driver_type, swrast, flags, feature_levels, levels, sdk_version,
+            device, obtained_feature_level);
+
+    if (device)
+        *device = NULL;
+    if (obtained_feature_level)
+        *obtained_feature_level = 0;
+
+    if (!factory && adapter)
+    {
+        hr = IDXGIAdapter_GetParent(adapter, &IID_IDXGIFactory, (void **)&factory);
+        if (FAILED(hr))
+        {
+            WARN("Failed to get dxgi factory, returning %#lx.\n", hr);
+            return hr;
+        }
+    }
+    else if (factory)
+    {
+        IDXGIFactory_AddRef(factory);
+    }
 
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
             | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (const WCHAR *)D3D11CoreCreateDevice, &d3d11);
-    hr = DXGID3D10CreateDevice(d3d11, factory, adapter, flags, feature_levels, levels, (void **)&dxgi_device);
+    hr = __wine_dxgi_d3d10_create_device(d3d11, factory, adapter, flags, feature_levels, levels, (void **)&dxgi_device);
+    if (factory)
+        IDXGIFactory_Release(factory);
     if (FAILED(hr))
     {
         WARN("Failed to create device, returning %#lx.\n", hr);
@@ -138,6 +163,9 @@ HRESULT WINAPI D3D11CoreCreateDevice(IDXGIFactory *factory, IDXGIAdapter *adapte
         return E_FAIL;
     }
     d3d_device->d3d11_only = TRUE;
+
+    if (obtained_feature_level)
+        *obtained_feature_level = ID3D11Device_GetFeatureLevel(*device);
 
     return S_OK;
 }
@@ -259,7 +287,8 @@ static HRESULT d3d11_create_device(IDXGIAdapter *adapter, D3D_DRIVER_TYPE driver
         feature_levels = default_feature_levels;
         levels = ARRAY_SIZE(default_feature_levels);
     }
-    hr = D3D11CoreCreateDevice(factory, adapter, flags, feature_levels, levels, &device);
+    hr = D3D11CoreCreateDevice(factory, adapter, driver_type, swrast, flags, feature_levels, levels,
+            sdk_version, &device, obtained_feature_level);
     IDXGIAdapter_Release(adapter);
     IDXGIFactory_Release(factory);
     if (FAILED(hr))
@@ -390,5 +419,149 @@ HRESULT WINAPI D3D11On12CreateDevice(IUnknown *device, UINT flags,
             device, flags, feature_levels, feature_level_count, queues, queue_count,
             node_mask, d3d11_device, d3d11_immediate_context, obtained_feature_level);
 
+    return E_NOTIMPL;
+}
+
+INT WINAPI D3DPerformance_BeginEvent(IUnknown *context, const WCHAR *name)
+{
+    ID3DUserDefinedAnnotation *annotation;
+    INT ret = 0;
+
+    TRACE("context %p, name %s.\n", context, debugstr_w(name));
+
+    if (!context)
+        return 0;
+
+    if (SUCCEEDED(IUnknown_QueryInterface(context, &IID_ID3DUserDefinedAnnotation, (void **)&annotation)))
+    {
+        ret = ID3DUserDefinedAnnotation_BeginEvent(annotation, name);
+        ID3DUserDefinedAnnotation_Release(annotation);
+    }
+
+    return ret;
+}
+
+INT WINAPI D3DPerformance_EndEvent(IUnknown *context)
+{
+    ID3DUserDefinedAnnotation *annotation;
+    INT ret = 0;
+
+    TRACE("context %p.\n", context);
+
+    if (!context)
+        return 0;
+
+    if (SUCCEEDED(IUnknown_QueryInterface(context, &IID_ID3DUserDefinedAnnotation, (void **)&annotation)))
+    {
+        ret = ID3DUserDefinedAnnotation_EndEvent(annotation);
+        ID3DUserDefinedAnnotation_Release(annotation);
+    }
+
+    return ret;
+}
+
+BOOL WINAPI D3DPerformance_GetStatus(IUnknown *context)
+{
+    ID3DUserDefinedAnnotation *annotation;
+    BOOL ret = FALSE;
+
+    TRACE("context %p.\n", context);
+
+    if (!context)
+        return FALSE;
+
+    if (SUCCEEDED(IUnknown_QueryInterface(context, &IID_ID3DUserDefinedAnnotation, (void **)&annotation)))
+    {
+        ret = ID3DUserDefinedAnnotation_GetStatus(annotation);
+        ID3DUserDefinedAnnotation_Release(annotation);
+    }
+
+    return ret;
+}
+
+void WINAPI D3DPerformance_SetMarker(IUnknown *context, const WCHAR *name)
+{
+    ID3DUserDefinedAnnotation *annotation;
+
+    TRACE("context %p, name %s.\n", context, debugstr_w(name));
+
+    if (!context)
+        return;
+
+    if (SUCCEEDED(IUnknown_QueryInterface(context, &IID_ID3DUserDefinedAnnotation, (void **)&annotation)))
+    {
+        ID3DUserDefinedAnnotation_SetMarker(annotation, name);
+        ID3DUserDefinedAnnotation_Release(annotation);
+    }
+}
+
+BOOL WINAPI EnableFeatureLevelUpgrade(void)
+{
+    TRACE(".\n");
+    return TRUE;
+}
+
+HRESULT WINAPI D3D11CoreCreateLayeredDevice(const void *unknown0, DWORD unknown1, const void *unknown2,
+        REFIID riid, void **device)
+{
+    FIXME("unknown0 %p, unknown1 %#lx, unknown2 %p, riid %s, device %p stub!\n",
+            unknown0, unknown1, unknown2, debugstr_guid(riid), device);
+    if (!device)
+        return E_INVALIDARG;
+    *device = NULL;
+    return E_NOTIMPL;
+}
+
+SIZE_T WINAPI D3D11CoreGetLayeredDeviceSize(const void *unknown0, DWORD unknown1)
+{
+    FIXME("unknown0 %p, unknown1 %#lx stub!\n", unknown0, unknown1);
+    return 0;
+}
+
+HRESULT WINAPI D3D11CreateDeviceForD3D12(IUnknown *d3d12_device, UINT flags,
+        const D3D_FEATURE_LEVEL *feature_levels, UINT feature_level_count, UINT num_queues,
+        UINT node_mask, ID3D11Device **device, ID3D11DeviceContext **immediate_context,
+        D3D_FEATURE_LEVEL *chosen_feature_level)
+{
+    FIXME("d3d12_device %p, flags %#x, feature_levels %p, feature_level_count %u, num_queues %u, "
+            "node_mask %#x, device %p, immediate_context %p, chosen_feature_level %p stub!\n",
+            d3d12_device, flags, feature_levels, feature_level_count, num_queues,
+            node_mask, device, immediate_context, chosen_feature_level);
+    if (device) *device = NULL;
+    if (immediate_context) *immediate_context = NULL;
+    return E_NOTIMPL;
+}
+
+HRESULT WINAPI CreateDirect3D11DeviceFromDXGIDevice(IDXGIDevice *dxgi_device, IUnknown **graphics_device)
+{
+    FIXME("dxgi_device %p, graphics_device %p stub!\n", dxgi_device, graphics_device);
+    if (!dxgi_device || !graphics_device)
+        return E_INVALIDARG;
+    *graphics_device = NULL;
+    return E_NOTIMPL;
+}
+
+HRESULT WINAPI CreateDirect3D11SurfaceFromDXGISurface(IDXGISurface *dxgi_surface, IUnknown **graphics_surface)
+{
+    FIXME("dxgi_surface %p, graphics_surface %p stub!\n", dxgi_surface, graphics_surface);
+    if (!dxgi_surface || !graphics_surface)
+        return E_INVALIDARG;
+    *graphics_surface = NULL;
+    return E_NOTIMPL;
+}
+
+HRESULT WINAPI OpenAdapter10(void *open_data)
+{
+    FIXME("open_data %p stub!\n", open_data);
+    if (!open_data)
+        return E_INVALIDARG;
+    return E_NOTIMPL;
+}
+
+HRESULT WINAPI OpenAdapter10_2(void *open_data)
+{
+    FIXME("open_data %p stub!\n", open_data);
+    if (!open_data)
+        return E_INVALIDARG;
     return E_NOTIMPL;
 }

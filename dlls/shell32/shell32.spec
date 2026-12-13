@@ -8,10 +8,10 @@
    4 stdcall -ordinal SHChangeNotifyDeregister(long)
    5 stdcall -noname SHChangeNotifyUpdateEntryList(long long long long)
    6 stdcall SHDefExtractIconW(wstr long long ptr ptr long)
-   9 stub -ordinal PifMgr_OpenProperties
-  10 stub -ordinal PifMgr_GetProperties
-  11 stub -ordinal PifMgr_SetProperties
-  13 stub -ordinal PifMgr_CloseProperties
+   9 stdcall -ordinal PifMgr_OpenProperties(wstr wstr long long)
+  10 stdcall -ordinal PifMgr_GetProperties(ptr str ptr long long)
+  11 stdcall -ordinal PifMgr_SetProperties(ptr str ptr long long)
+  13 stdcall -ordinal PifMgr_CloseProperties(ptr long)
   15 stdcall -noname ILGetDisplayName(ptr ptr)
   16 stdcall -ordinal ILFindLastID(ptr)
   17 stdcall -ordinal ILRemoveLastID(ptr)
@@ -278,7 +278,7 @@
 @ stdcall Control_FillCache_RunDLLW(long long long long)
 @ stdcall Control_RunDLL(ptr ptr str long) Control_RunDLLA
 @ stdcall Control_RunDLLA(ptr ptr str long)
-@ stub Control_RunDLLAsUserW
+@ stdcall Control_RunDLLAsUserW(ptr ptr wstr long)
 @ stdcall Control_RunDLLW(ptr ptr wstr long)
 @ stdcall -private DllCanUnloadNow()
 @ stdcall -private DllGetClassObject(ptr ptr ptr)
@@ -292,7 +292,7 @@
 @ stdcall DragFinish(long)
 @ stdcall DragQueryFile(long long ptr long) DragQueryFileA
 @ stdcall DragQueryFileA(long long ptr long)
-@ stub DragQueryFileAorW
+@ stdcall DragQueryFileAorW(long long ptr long long long)
 @ stdcall DragQueryFileW(long long ptr long)
 @ stdcall DragQueryPoint(long ptr)
 @ stdcall DuplicateIcon(long long)
@@ -315,19 +315,19 @@
 @ stdcall FreeIconList(long)
 @ stdcall GetCurrentProcessExplicitAppUserModelID(ptr) shcore.GetCurrentProcessExplicitAppUserModelID
 @ stdcall InitNetworkAddressControl()
-@ stub InternalExtractIconListA
-@ stub InternalExtractIconListW
+@ stdcall InternalExtractIconListA(ptr str ptr)
+@ stdcall InternalExtractIconListW(ptr wstr ptr)
 @ stub OCInstall
 @ stdcall OpenAs_RunDLL(long long str long) OpenAs_RunDLLA
 @ stdcall OpenAs_RunDLLA(long long str long)
 @ stdcall OpenAs_RunDLLW(long long wstr long)
-@ stub PrintersGetCommand_RunDLL
-@ stub PrintersGetCommand_RunDLLA
-@ stub PrintersGetCommand_RunDLLW
-@ stub RealShellExecuteA
-@ stub RealShellExecuteExA
-@ stub RealShellExecuteExW
-@ stub RealShellExecuteW
+@ stdcall PrintersGetCommand_RunDLL(ptr ptr str long) PrintersGetCommand_RunDLLA
+@ stdcall PrintersGetCommand_RunDLLA(ptr ptr str long)
+@ stdcall PrintersGetCommand_RunDLLW(ptr ptr wstr long)
+@ stdcall RealShellExecuteA(long str str str str ptr str ptr long ptr)
+@ stdcall RealShellExecuteExA(long str str str str ptr str ptr long ptr long)
+@ stdcall RealShellExecuteExW(long wstr wstr wstr wstr ptr wstr ptr long ptr long)
+@ stdcall RealShellExecuteW(long wstr wstr wstr wstr ptr wstr ptr long ptr)
 @ stdcall RegenerateUserEnvironment(ptr long)
 @ stdcall SetCurrentProcessExplicitAppUserModelID(wstr) shcore.SetCurrentProcessExplicitAppUserModelID
 @ stdcall SHAddToRecentDocs (long ptr)
@@ -341,7 +341,7 @@
 @ stdcall SHBrowseForFolderA(ptr)
 @ stdcall SHBrowseForFolderW(ptr)
 @ stdcall SHChangeNotify (long long ptr ptr)
-@ stub SHChangeNotifySuspendResume
+@ stdcall SHChangeNotifySuspendResume(long ptr long long)
 @ stdcall SHCreateAssociationRegistration(ptr ptr)
 @ stdcall SHCreateDataObject(ptr long ptr ptr ptr ptr)
 @ stdcall SHCreateDefaultContextMenu(ptr ptr ptr)
@@ -352,7 +352,7 @@
 @ stdcall SHCreateItemInKnownFolder(ptr long wstr ptr ptr)
 @ stdcall SHCreateItemFromRelativeName(ptr wstr ptr ptr ptr)
 @ stdcall SHCreateItemWithParent(ptr ptr ptr ptr ptr)
-@ stub SHCreateProcessAsUserW
+@ stdcall SHCreateProcessAsUserW(ptr)
 @ stdcall SHCreateQueryCancelAutoPlayMoniker(ptr)
 @ stdcall SHCreateShellItem(ptr ptr ptr ptr)
 @ stdcall SHCreateShellItemArray(ptr ptr long ptr ptr)
@@ -360,6 +360,7 @@
 @ stdcall SHCreateShellItemArrayFromShellItem(ptr ptr ptr)
 @ stdcall SHCreateShellItemArrayFromIDLists(long ptr ptr)
 @ stdcall SHEmptyRecycleBinA(long str long)
+@ stdcall SHEvaluateSystemCommandTemplate(wstr ptr ptr ptr)
 @ stdcall SHEmptyRecycleBinW(long wstr long)
 @ stdcall SHEnumerateUnreadMailAccountsW(ptr long ptr long)
 @ stdcall SHExtractIconsW(wstr long long long ptr ptr long long) user32.PrivateExtractIconsW
@@ -411,8 +412,8 @@
 @ stdcall SHHelpShortcuts_RunDLL(long long long long) SHHelpShortcuts_RunDLLA
 @ stdcall SHHelpShortcuts_RunDLLA(long long long long)
 @ stdcall SHHelpShortcuts_RunDLLW(long long long long)
-@ stub SHInvokePrinterCommandA
-@ stub SHInvokePrinterCommandW
+@ stdcall SHInvokePrinterCommandA(ptr long str str long)
+@ stdcall SHInvokePrinterCommandW(ptr long wstr wstr long)
 @ stdcall SHIsFileAvailableOffline(wstr ptr)
 @ stdcall SHLoadInProc(ptr)
 @ stdcall SHLoadNonloadedIconOverlayIdentifiers()
@@ -431,7 +432,7 @@
 @ stdcall SHUpdateRecycleBinIcon()
 @ stdcall SheChangeDirA(str)
 @ stub SheChangeDirExA
-@ stub SheChangeDirExW
+@ stdcall SheChangeDirExW(wstr)
 @ stdcall SheChangeDirW(wstr)
 @ stub SheConvertPathW
 @ stub SheFullPathA
@@ -443,7 +444,7 @@
 @ stub SheGetPathOffsetW
 @ stub SheRemoveQuotesA
 @ stub SheRemoveQuotesW
-@ stub SheSetCurDrive
+@ stdcall SheSetCurDrive(long)
 @ stub SheShortenPathA
 @ stub SheShortenPathW
 @ stdcall ShellAboutA(long str str long)
@@ -483,10 +484,35 @@
 @ stdcall -private StrRChrIA(str str long) shlwapi.StrRChrIA
 @ stdcall -private StrRChrIW(wstr wstr long) shlwapi.StrRChrIW
 @ stdcall -private StrRChrW(wstr wstr long) shlwapi.StrRChrW
-@ stub -private StrRStrA
+@ stdcall -private StrRStrA(str str str)
 @ stdcall -private StrRStrIA(str str str) shlwapi.StrRStrIA
 @ stdcall -private StrRStrIW(wstr wstr wstr) shlwapi.StrRStrIW
-@ stub -private StrRStrW
+@ stdcall -private StrRStrW(wstr wstr wstr)
+@ stdcall AssocCreateForClasses(ptr long ptr ptr)
+@ stdcall AssocGetDetailsOfPropKey(ptr ptr ptr ptr ptr)
+@ stdcall ILLoadFromStreamEx(ptr ptr)
+@ stdcall IsDesktopExplorerProcess()
+@ stdcall IsProcessAnExplorer()
+@ stdcall PathIsSlowA(str long)
+@ stdcall PathIsSlowW(wstr long)
+@ stdcall SHAddDefaultPropertiesByExt(wstr ptr)
+@ stdcall SHBindToFolderIDListParentEx(ptr ptr ptr ptr ptr ptr)
+@ stdcall SHChangeNotifyRegisterThread(long)
+@ stdcall SHCreateDefaultExtractIcon(ptr ptr)
+@ stdcall SHGetAttributesFromDataObject(ptr long ptr ptr)
+@ stdcall SHGetDriveMedia(wstr ptr)
+@ stdcall SHGetPropertyStoreFromIDList(ptr long ptr ptr)
+@ stdcall SHGetTemporaryPropertyForItem(ptr ptr ptr)
+@ stdcall SHGetUnreadMailCountW(long wstr ptr ptr wstr long)
+@ stdcall SHResolveLibrary(ptr)
+@ stdcall SHSetDefaultProperties(long ptr long ptr)
+@ stdcall SHSetFolderPathA(long long long str)
+@ stdcall SHSetFolderPathW(long long long wstr)
+@ stdcall SHSetKnownFolderPath(ptr long long wstr)
+@ stdcall SHShowManageLibraryUI(ptr long wstr wstr long)
+@ stdcall SHTestTokenMembership(long long)
+@ stdcall StgMakeUniqueName(ptr wstr long ptr ptr)
+@ stdcall WaitForExplorerRestartW(long long wstr long)
 @ stdcall -private StrStrA(str str) shlwapi.StrStrA
 @ stdcall -private StrStrIA(str str) shlwapi.StrStrIA
 @ stdcall -private StrStrIW(wstr wstr) shlwapi.StrStrIW
@@ -498,3 +524,160 @@
 @ cdecl __wine_portal_open_directory(ptr wstr)
 @ cdecl __wine_portal_open_uri(ptr wstr)
 @ cdecl __wine_portal_file_chooser(ptr)
+@ stdcall AppCompat_RunDLLW(ptr ptr wstr long)
+@ stdcall AssocElemCreateForKey(ptr ptr ptr ptr)
+@ stdcall CStorageItem_GetValidatedStorageItemObject(ptr long ptr ptr)
+@ stdcall CallFileCopyHook(ptr long long wstr long wstr long ptr)
+@ stdcall CreateStorageItemFromPath_FullTrustCaller(wstr long ptr ptr)
+@ stdcall CreateStorageItemFromPath_FullTrustCaller_ForPackage(wstr long wstr ptr ptr)
+@ stdcall CreateStorageItemFromPath_PartialTrustCaller(wstr long ptr ptr)
+@ stdcall CreateStorageItemFromShellItem_FullTrustCaller(ptr long ptr ptr)
+@ stdcall CreateStorageItemFromShellItem_FullTrustCaller_ForPackage(ptr long wstr ptr ptr)
+@ stdcall CreateStorageItemFromShellItem_FullTrustCaller_ForPackage_WithProcessHandle(ptr long wstr ptr ptr ptr)
+@ stdcall CreateStorageItemFromShellItem_FullTrustCaller_UseImplicitFlagsAndPackage(ptr long ptr ptr)
+@ stdcall DAD_DragEnterEx2(long int64 ptr)
+@ stdcall -private DllGetActivationFactory(ptr ptr)
+@ stdcall GetSystemPersistedStorageItemList(ptr ptr)
+@ stdcall LaunchMSHelp_RunDLLW(ptr ptr wstr long)
+@ stdcall Options_RunDLL(ptr ptr str long) Options_RunDLLA
+@ stdcall Options_RunDLLA(ptr ptr str long)
+@ stdcall Options_RunDLLW(ptr ptr wstr long)
+@ stdcall PrepareDiscForBurnRunDllW(ptr ptr wstr long)
+@ stdcall RunAsNewUser_RunDLLW(ptr ptr wstr long)
+@ stdcall SHCoCreateInstanceWorker(wstr ptr ptr ptr ptr)
+@ stdcall SHCreateCategoryEnum(ptr ptr ptr ptr ptr ptr ptr ptr ptr ptr ptr)
+@ stdcall SHCreateDefaultPropertiesOp(ptr ptr)
+@ stdcall SHCreateDrvExtIcon(wstr ptr ptr)
+@ stdcall SHCreateLocalServerRunDll(ptr ptr wstr long)
+@ stdcall SHELL32_AddToBackIconTable(ptr ptr)
+@ stdcall SHELL32_AddToFrontIconTable(ptr ptr ptr ptr)
+@ stdcall SHELL32_AreAllItemsAvailable(ptr ptr ptr ptr)
+@ stdcall SHELL32_CCommonPlacesFolder_CreateInstance(ptr ptr ptr)
+@ stdcall SHELL32_CDBurn_CloseSession(ptr)
+@ stdcall SHELL32_CDBurn_DriveSupportedForDataBurn(wstr)
+@ stdcall SHELL32_CDBurn_Erase(ptr)
+@ stdcall SHELL32_CDBurn_GetCDInfo(wstr ptr ptr)
+@ stdcall SHELL32_CDBurn_GetLiveFSDiscInfo(wstr ptr ptr)
+@ stdcall SHELL32_CDBurn_GetStagingPathOrNormalPath(ptr ptr)
+@ stdcall SHELL32_CDBurn_GetTaskInfo(ptr ptr ptr ptr ptr)
+@ stdcall SHELL32_CDBurn_IsBlankDisc(wstr)
+@ stdcall SHELL32_CDBurn_IsBlankDisc2(wstr)
+@ stdcall SHELL32_CDBurn_IsLiveFS(wstr ptr)
+@ stdcall SHELL32_CDBurn_OnDeviceChange(long wstr)
+@ stdcall SHELL32_CDBurn_OnEject(ptr wstr)
+@ stdcall SHELL32_CDBurn_OnMediaChange(long wstr)
+@ stdcall SHELL32_CDefFolderMenu_Create2(ptr ptr long ptr ptr ptr long ptr ptr) CDefFolderMenu_Create2
+@ stdcall SHELL32_CDefFolderMenu_Create2Ex(ptr ptr long ptr ptr ptr long ptr ptr)
+@ stdcall SHELL32_CDefFolderMenu_MergeMenu(ptr long long ptr)
+@ stdcall SHELL32_CDrivesContextMenu_Create(ptr ptr ptr ptr ptr)
+@ stdcall SHELL32_CDrivesDropTarget_Create(ptr ptr ptr)
+@ stdcall SHELL32_CDrives_CreateSFVCB(ptr ptr)
+@ stdcall SHELL32_CFSDropTarget_CreateInstance(ptr ptr ptr)
+@ stdcall SHELL32_CFSFolderCallback_Create(ptr ptr)
+@ stdcall SHELL32_CFillPropertiesTask_CreateInstance(ptr ptr ptr ptr)
+@ stdcall SHELL32_CLibraryDropTarget_CreateInstance(ptr ptr ptr ptr)
+@ stdcall SHELL32_CLocationContextMenu_Create(ptr ptr ptr ptr)
+@ stdcall SHELL32_CLocationFolderUI_CreateInstance(ptr ptr ptr ptr)
+@ stdcall SHELL32_CMountPoint_DoAutorun(wstr long)
+@ stdcall SHELL32_CMountPoint_DoAutorunPrompt(wstr)
+@ stdcall SHELL32_CMountPoint_IsAutoRunDriveAndEnabledByPolicy(wstr)
+@ stdcall SHELL32_CMountPoint_ProcessAutoRunFile(wstr)
+@ stdcall SHELL32_CMountPoint_WantAutorunUI(wstr)
+@ stdcall SHELL32_CMountPoint_WantAutorunUIGetReady(wstr)
+@ stdcall SHELL32_CNetFolderUI_CreateInstance(ptr ptr ptr)
+@ stdcall SHELL32_CPL_CategoryIdArrayFromVariant(ptr ptr)
+@ stdcall SHELL32_CPL_IsLegacyCanonicalNameListedUnderKey(wstr ptr)
+@ stdcall SHELL32_CPL_ModifyWowDisplayName(wstr long)
+@ stdcall SHELL32_CRecentDocsContextMenu_CreateInstance(ptr ptr ptr)
+@ stdcall SHELL32_CTransferConfirmation_CreateInstance(ptr ptr ptr)
+@ stdcall SHELL32_CallFileCopyHooks(ptr long long wstr long wstr long)
+@ stdcall SHELL32_CanDisplayWin8CopyDialog()
+@ stdcall SHELL32_CloseAutoplayPrompt(wstr)
+@ stdcall SHELL32_CommandLineFromMsiDescriptor(wstr ptr ptr)
+@ stdcall SHELL32_CopySecondaryTiles(ptr)
+@ stdcall SHELL32_CreateConfirmationInterrupt(ptr ptr ptr)
+@ stdcall SHELL32_CreateConflictInterrupt(ptr ptr ptr ptr ptr)
+@ stdcall SHELL32_CreateDefaultOperationDataProvider(ptr ptr)
+@ stdcall SHELL32_CreateFileFolderContextMenu(ptr ptr ptr ptr ptr)
+@ stdcall SHELL32_CreateLinkInfoW(wstr ptr)
+@ stdcall SHELL32_CreateQosRecorder(ptr ptr ptr)
+@ stdcall SHELL32_CreateSharePointView(ptr ptr ptr)
+@ stdcall SHELL32_Create_IEnumUICommand(ptr ptr ptr ptr)
+@ stdcall SHELL32_DestroyLinkInfo(ptr)
+@ stdcall SHELL32_EncryptDirectory(wstr)
+@ stdcall SHELL32_EncryptedFileKeyInfo(wstr long ptr)
+@ stdcall SHELL32_EnumCommonTasks(ptr ptr)
+@ stdcall SHELL32_FreeEncryptedFileKeyInfo(ptr)
+@ stdcall SHELL32_GenerateAppID(wstr wstr wstr ptr)
+@ stdcall SHELL32_GetAppIDRoot(wstr wstr wstr ptr)
+@ stdcall SHELL32_GetCommandProviderForFolderType(ptr ptr)
+@ stdcall SHELL32_GetDPIAdjustedLogicalSize(ptr long ptr)
+@ stdcall SHELL32_GetDiskCleanupPath(ptr long)
+@ stdcall SHELL32_GetFileNameFromBrowse(long ptr long str str str str) GetFileNameFromBrowseAW
+@ stdcall SHELL32_GetIconOverlayManager(ptr)
+@ stdcall SHELL32_GetLinkInfoData(ptr long ptr)
+@ stdcall SHELL32_GetRatingBucket(long ptr)
+@ stdcall SHELL32_GetSqmableFileName(wstr ptr long)
+@ stdcall SHELL32_GetThumbnailAdornerFromFactory(ptr ptr ptr)
+@ stdcall SHELL32_GetThumbnailAdornerFromFactory2(ptr ptr ptr ptr)
+@ stdcall SHELL32_HandleUnrecognizedFileSystem(ptr ptr ptr ptr)
+@ stdcall SHELL32_IconCacheCreate()
+@ stdcall SHELL32_IconCacheDestroy(ptr)
+@ stdcall SHELL32_IconCacheHandleAssociationChanged()
+@ stdcall SHELL32_IconCacheRestore(long)
+@ stdcall SHELL32_IconCache_AboutToExtractIcons()
+@ stdcall SHELL32_IconCache_DoneExtractingIcons()
+@ stdcall SHELL32_IconCache_ExpandEnvAndSearchPath(wstr ptr long)
+@ stdcall SHELL32_IconCache_RememberRecentlyExtractedIconsW(wstr long long ptr ptr)
+@ stdcall SHELL32_IconOverlayManagerInit()
+@ stdcall SHELL32_IsGetKeyboardLayoutPresent()
+@ stdcall SHELL32_IsSystemUpgradeInProgress()
+@ stdcall SHELL32_IsValidLinkInfo(ptr)
+@ stdcall SHELL32_LegacyEnumSpecialTasksByType(long ptr)
+@ stdcall SHELL32_LegacyEnumTasks(ptr ptr ptr)
+@ stdcall SHELL32_LookupBackIconIndex(wstr long long)
+@ stdcall SHELL32_LookupFrontIconIndex(wstr long long)
+@ stdcall SHELL32_NormalizeRating(long ptr)
+@ stdcall SHELL32_NotifyLinkTrackingServiceOfMove(ptr ptr ptr ptr)
+@ stdcall SHELL32_PifMgr_CloseProperties(ptr long) PifMgr_CloseProperties
+@ stdcall SHELL32_PifMgr_GetProperties(ptr str ptr long long) PifMgr_GetProperties
+@ stdcall SHELL32_PifMgr_OpenProperties(wstr wstr long long) PifMgr_OpenProperties
+@ stdcall SHELL32_PifMgr_SetProperties(ptr str ptr long long) PifMgr_SetProperties
+@ stdcall SHELL32_Printers_CreateBindInfo(wstr long long ptr ptr)
+@ stdcall SHELL32_Printjob_GetPidl(wstr ptr)
+@ stdcall SHELL32_PurgeSystemIcon(long)
+@ stdcall SHELL32_RefreshOverlayImages()
+@ stdcall SHELL32_RegenerateUserEnvironment(ptr long)
+@ stdcall SHELL32_ResolveLinkInfoW(ptr ptr long ptr ptr ptr)
+@ stdcall SHELL32_SHAddSparseIcon(wstr long long)
+@ stdcall SHELL32_SHCreateByValueOperationInterrupt(ptr ptr ptr)
+@ stdcall SHELL32_SHCreateDefaultContextMenu(ptr ptr ptr) SHCreateDefaultContextMenu
+@ stdcall SHELL32_SHCreateLocalServer(ptr long ptr ptr)
+@ stdcall SHELL32_SHCreateShellFolderView(ptr ptr) SHCreateShellFolderView
+@ stdcall SHELL32_SHDuplicateEncryptionInfoFile(wstr wstr long long ptr)
+@ stdcall SHELL32_SHEncryptFile(wstr long long ptr)
+@ stdcall SHELL32_SHFormatDriveAsync(ptr long long long)
+@ stdcall SHELL32_SHGetThreadUndoManager(ptr ptr)
+@ stdcall SHELL32_SHGetUserNameW(ptr ptr)
+@ stdcall SHELL32_SHIsVirtualDevice(wstr)
+@ stdcall SHELL32_SHLaunchPropSheet(wstr ptr ptr)
+@ stdcall SHELL32_SHLogILFromFSIL(ptr) SHLogILFromFSIL
+@ stdcall SHELL32_SHOpenWithDialog(long ptr) SHOpenWithDialog
+@ stdcall SHELL32_SHStartNetConnectionDialogW(ptr wstr long)
+@ stdcall SHELL32_SHUICommandFromGUID(ptr ptr ptr)
+@ stdcall SHELL32_SendToMenu_InvokeTargetedCommand(ptr ptr ptr ptr)
+@ stdcall SHELL32_SendToMenu_VerifyTargetedCommand(ptr ptr ptr ptr)
+@ stdcall SHELL32_ShowHideIconOnlyOnDesktop(ptr)
+@ stdcall SHELL32_SimpleRatingToFilterCondition(long ptr ptr)
+@ stdcall SHELL32_StampIconForFile(wstr ptr ptr)
+@ stdcall SHELL32_SuspendUndo(long)
+@ stdcall SHELL32_TryVirtualDiscImageDriveEject(wstr ptr ptr)
+@ stdcall SHELL32_VerifySaferTrust(wstr ptr)
+@ stdcall SHEnableServiceObject(ptr long)
+@ stdcall SHExecuteErrorMessageBox(long ptr wstr wstr wstr)
+@ stdcall SHOpenOrGetFolderView(ptr ptr ptr ptr)
+@ stdcall SHOpenPropSheetW(wstr ptr long ptr ptr ptr wstr)
+@ stdcall SHStartNetConnectionDialogW(ptr wstr long)
+@ stdcall StateRepoNewMenuCache_EnsureCacheAsync()
+@ stdcall StateRepoNewMenuCache_RebuildCacheAsync()
+@ stdcall UsersLibrariesFolderUI_CreateInstance(ptr ptr ptr ptr)

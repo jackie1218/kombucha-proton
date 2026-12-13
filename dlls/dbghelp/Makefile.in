@@ -27,4 +27,5 @@ SOURCES = \
 	storage.c \
 	symbol.c \
 	type.c \
-	version.rc
+	version.rc \
+	win11_compat.c

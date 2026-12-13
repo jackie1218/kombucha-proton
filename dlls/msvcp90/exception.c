@@ -1525,3 +1525,24 @@ void init_exception(void *base)
     INIT_CXX_TYPE(failure, base);
     INIT_CXX_TYPE(range_error, base);
 }
+
+#if _MSVCP_VER >= 140
+/*********************************************************************
+ * ?__ExceptionPtrSwap@@YAXPAX0@Z
+ * ?__ExceptionPtrSwap@@YAXPEAX0@Z
+ */
+void __cdecl __ExceptionPtrSwap(exception_ptr *a, exception_ptr *b)
+{
+    exception_ptr tmp = *a;
+    *a = *b;
+    *b = tmp;
+}
+#endif
+
+#if _MSVCP_VER >= 110
+void __cdecl DECLSPEC_NORETURN _Xregex_error(int err)
+{
+    TRACE("(%d)\n", err);
+    _Xruntime_error("regex error");
+}
+#endif

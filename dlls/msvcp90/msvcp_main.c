@@ -406,3 +406,9 @@ __int64 * __cdecl std_Fpz_func(void)
 {
     return &std_Fpz;
 }
+
+unsigned int __cdecl GetNextAsyncId(void)
+{
+    static unsigned int id;
+    return InterlockedIncrement((LONG *)&id);
+}

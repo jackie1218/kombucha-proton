@@ -1,27 +1,47 @@
-101 stub -noname DoConnectoidsExist
+101 stdcall -noname DoConnectoidsExist()
 102 stdcall -noname GetDiskInfoA(str ptr ptr ptr)
-103 stub -noname PerformOperationOverUrlCacheA
-104 stub -noname HttpCheckDavComplianceA
-105 stub -noname HttpCheckDavComplianceW
-108 stub -noname ImportCookieFileA
-109 stub -noname ExportCookieFileA
-110 stub -noname ImportCookieFileW
-111 stub -noname ExportCookieFileW
-112 stub -noname IsProfilesEnabled
-116 stub -noname IsDomainlegalCookieDomainA
+103 stdcall -noname PerformOperationOverUrlCacheA(str long long long long long long ptr ptr ptr)
+104 stdcall -noname HttpCheckDavComplianceA(str str ptr ptr ptr)
+105 stdcall -noname HttpCheckDavComplianceW(wstr wstr ptr ptr ptr)
+108 stdcall -noname ImportCookieFileA(str)
+109 stdcall -noname ExportCookieFileA(str long)
+110 stdcall -noname ImportCookieFileW(wstr)
+111 stdcall -noname ExportCookieFileW(wstr long)
+112 stdcall -noname IsProfilesEnabled()
+116 stdcall -noname IsDomainlegalCookieDomainA(str str)
 117 stdcall -noname IsDomainLegalCookieDomainW(wstr wstr)
-118 stub -noname FindP3PPolicySymbol
-120 stub -noname MapResourceToPolicy
-121 stub -noname GetP3PPolicy
-122 stub -noname FreeP3PObject
-123 stub -noname GetP3PRequestStatus
+118 stdcall -noname FindP3PPolicySymbol(str)
+120 stdcall -noname MapResourceToPolicy(ptr long ptr ptr)
+121 stdcall -noname GetP3PPolicy(str ptr ptr ptr)
+122 stdcall -noname FreeP3PObject(ptr)
+123 stdcall -noname GetP3PRequestStatus(ptr)
 
+@ stdcall AppCacheCheckManifest(wstr wstr ptr long ptr long ptr ptr)
+@ stdcall AppCacheCloseHandle(ptr)
+@ stdcall AppCacheCreateAndCommitFile(ptr wstr wstr ptr long)
+@ stdcall AppCacheDeleteGroup(wstr)
+@ stdcall AppCacheDeleteIEGroup(wstr)
+@ stdcall AppCacheDuplicateHandle(ptr ptr)
+@ stdcall AppCacheFinalize(ptr ptr long ptr)
+@ stdcall AppCacheFreeDownloadList(ptr)
+@ stdcall AppCacheFreeGroupList(ptr)
+@ stdcall AppCacheFreeIESpace(int64)
+@ stdcall AppCacheFreeSpace(int64)
+@ stdcall AppCacheGetDownloadList(ptr ptr)
+@ stdcall AppCacheGetFallbackUrl(ptr wstr ptr)
+@ stdcall AppCacheGetGroupList(ptr)
+@ stdcall AppCacheGetIEGroupList(ptr)
+@ stdcall AppCacheGetInfo(ptr ptr)
+@ stdcall AppCacheGetManifestUrl(ptr ptr)
+@ stdcall AppCacheLookup(wstr long ptr)
 @ stdcall CommitUrlCacheEntryA(str str int64 int64 long str long str str)
+@ stdcall CommitUrlCacheEntryBinaryBlob(wstr long int64 int64 ptr long)
 @ stdcall CommitUrlCacheEntryW(wstr wstr int64 int64 long wstr long wstr wstr)
 @ stdcall CreateMD5SSOHash(wstr wstr wstr ptr)
 @ stdcall CreateUrlCacheContainerA(long long long long long long long long)
 @ stdcall CreateUrlCacheContainerW(long long long long long long long long)
 @ stdcall CreateUrlCacheEntryA(str long str ptr long)
+@ stdcall CreateUrlCacheEntryExW(wstr long wstr wstr long long)
 @ stdcall CreateUrlCacheEntryW(wstr long wstr ptr long)
 @ stdcall CreateUrlCacheGroup(long ptr)
 @ stdcall DeleteIE3Cache(ptr ptr str long)
@@ -32,6 +52,11 @@
 @ stdcall DeleteUrlCacheEntryW(wstr)
 @ stdcall DeleteUrlCacheGroup(int64 long ptr)
 @ stdcall DeleteWpadCacheForNetworks(long)
+@ stdcall DispatchAPICall(long ptr long ptr)
+@ stdcall -private DllCanUnloadNow()
+@ stdcall -private DllGetClassObject(ptr ptr ptr)
+@ stdcall -private DllRegisterServer()
+@ stdcall -private DllUnregisterServer()
 @ stdcall DetectAutoProxyUrl(str long long)
 @ stdcall -private DllInstall(long wstr)
 @ stdcall FindCloseUrlCache(long)
@@ -49,8 +74,8 @@
 @ stdcall FindNextUrlCacheEntryExW(long ptr ptr ptr ptr ptr)
 @ stdcall FindNextUrlCacheEntryW(long ptr ptr)
 @ stdcall FindNextUrlCacheGroup(long ptr ptr)
-@ stub ForceNexusLookup
-@ stub ForceNexusLookupExW
+@ stdcall ForceNexusLookup()
+@ stdcall ForceNexusLookupExW(long wstr ptr wstr ptr)
 @ stdcall FreeUrlCacheSpaceA(str long long)
 @ stdcall FreeUrlCacheSpaceW(wstr long long)
 @ stdcall FtpCommandA(long long long str long ptr)
@@ -64,13 +89,13 @@
 @ stdcall FtpGetCurrentDirectoryA(ptr str ptr)
 @ stdcall FtpGetCurrentDirectoryW(ptr wstr ptr)
 @ stdcall FtpGetFileA(ptr str str long long long long)
-@ stub FtpGetFileEx
+@ stdcall FtpGetFileEx(ptr str wstr long long long ptr)
 @ stdcall FtpGetFileSize(long ptr)
 @ stdcall FtpGetFileW(ptr wstr wstr long long long long)
 @ stdcall FtpOpenFileA(ptr str long long long)
 @ stdcall FtpOpenFileW(ptr wstr long long long)
 @ stdcall FtpPutFileA(ptr str str long long)
-@ stub FtpPutFileEx
+@ stdcall FtpPutFileEx(ptr wstr str long ptr)
 @ stdcall FtpPutFileW(ptr wstr wstr long long)
 @ stdcall FtpRemoveDirectoryA(ptr str)
 @ stdcall FtpRemoveDirectoryW(ptr wstr)
@@ -86,7 +111,9 @@
 @ stdcall GetUrlCacheEntryInfoW(wstr ptr ptr)
 @ stdcall GetUrlCacheGroupAttributeA(int64 long long ptr ptr ptr)
 @ stdcall GetUrlCacheGroupAttributeW(int64 long long ptr ptr ptr)
-@ stub GetUrlCacheHeaderData
+@ stdcall GetProxyDllInfo(ptr ptr)
+@ stdcall GetUrlCacheEntryBinaryBlob(wstr ptr ptr ptr ptr ptr ptr)
+@ stdcall GetUrlCacheHeaderData(long ptr)
 @ stdcall GopherCreateLocatorA(str long str str long str ptr)
 @ stdcall GopherCreateLocatorW(wstr long wstr wstr long wstr ptr)
 @ stdcall GopherFindFirstFileA(ptr str str ptr long long)
@@ -99,23 +126,39 @@
 @ stdcall GopherOpenFileW(ptr wstr wstr long long)
 @ stdcall HttpAddRequestHeadersA(ptr str long long)
 @ stdcall HttpAddRequestHeadersW(ptr wstr long long)
-@ stub HttpCheckDavCompliance
+@ stdcall HttpCheckDavCompliance(str str ptr ptr ptr)
+@ stdcall HttpGetServerCredentials(wstr ptr ptr)
+@ stdcall HttpGetTunnelSocket(ptr ptr ptr ptr)
+@ stdcall HttpCloseDependencyHandle(ptr)
+@ stdcall HttpDuplicateDependencyHandle(ptr ptr)
 @ stdcall HttpEndRequestA(ptr ptr long long)
 @ stdcall HttpEndRequestW(ptr ptr long long)
+@ stdcall HttpIndicatePageLoadComplete(ptr)
+@ stdcall HttpIsHostHstsEnabled(wstr ptr)
+@ stdcall HttpOpenDependencyHandle(ptr long ptr)
 @ stdcall HttpOpenRequestA(ptr str str str str ptr long long)
 @ stdcall HttpOpenRequestW(ptr wstr wstr wstr wstr ptr long long)
+@ stdcall HttpPushClose(ptr)
+@ stdcall HttpPushEnable(ptr ptr ptr)
+@ stdcall HttpPushWait(ptr long ptr)
 @ stdcall HttpQueryInfoA(ptr long ptr ptr ptr)
 @ stdcall HttpQueryInfoW(ptr long ptr ptr ptr)
 @ stdcall HttpSendRequestA(ptr str long ptr long)
 @ stdcall HttpSendRequestExA(long ptr ptr long long)
 @ stdcall HttpSendRequestExW(long ptr ptr long long)
 @ stdcall HttpSendRequestW(ptr wstr long ptr long)
+@ stdcall HttpWebSocketClose(ptr long ptr long)
+@ stdcall HttpWebSocketCompleteUpgrade(ptr ptr)
+@ stdcall HttpWebSocketQueryCloseStatus(ptr ptr ptr long ptr)
+@ stdcall HttpWebSocketReceive(ptr ptr long ptr ptr)
+@ stdcall HttpWebSocketSend(ptr long ptr long)
+@ stdcall HttpWebSocketShutdown(ptr long ptr long)
 @ stdcall IncrementUrlCacheHeaderData(long ptr)
-@ stub InternetAlgIdToStringA
-@ stub InternetAlgIdToStringW
+@ stdcall InternetAlgIdToStringA(long ptr ptr long)
+@ stdcall InternetAlgIdToStringW(long ptr ptr long)
 @ stdcall InternetAttemptConnect(long)
 @ stdcall InternetAutodial(long ptr)
-@ stub InternetAutodialCallback
+@ stdcall InternetAutodialCallback(long ptr)
 @ stdcall InternetAutodialHangup(long)
 @ stdcall InternetCanonicalizeUrlA(str ptr ptr long)
 @ stdcall InternetCanonicalizeUrlW(wstr ptr ptr long)
@@ -130,11 +173,12 @@
 @ stdcall InternetConfirmZoneCrossingW(long wstr wstr long)
 @ stdcall InternetConnectA(ptr str long str str long long long)
 @ stdcall InternetConnectW(ptr wstr long wstr wstr long long long)
+@ stdcall InternetConvertUrlFromWireToWideChar(str long wstr long long long long ptr)
 @ stdcall InternetCrackUrlA(str long long ptr)
 @ stdcall InternetCrackUrlW(wstr long long ptr)
 @ stdcall InternetCreateUrlA(ptr long ptr ptr)
 @ stdcall InternetCreateUrlW(ptr long ptr ptr)
-@ stub InternetDebugGetLocalTime
+@ stdcall InternetDebugGetLocalTime(ptr ptr)
 @ stdcall InternetDial(long str long ptr long) InternetDialA
 @ stdcall InternetDialA(long str long ptr long)
 @ stdcall InternetDialW(long wstr long ptr long)
@@ -143,14 +187,17 @@
 @ stdcall InternetErrorDlg(long long long long ptr)
 @ stdcall InternetFindNextFileA(ptr ptr)
 @ stdcall InternetFindNextFileW(ptr ptr)
-@ stub InternetFortezzaCommand
-@ stub InternetGetCertByURL
-@ stub InternetGetCertByURLA
+@ stdcall InternetFortezzaCommand(long ptr ptr)
+@ stdcall InternetFreeCookies(ptr long)
+@ stdcall InternetFreeProxyInfoList(ptr)
+@ stdcall InternetGetCertByURL(str ptr long)
+@ stdcall InternetGetCertByURLA(str ptr long)
 @ stdcall InternetGetConnectedState(ptr long)
 @ stdcall InternetGetConnectedStateEx(ptr ptr long long) InternetGetConnectedStateExA
 @ stdcall InternetGetConnectedStateExA(ptr ptr long long)
 @ stdcall InternetGetConnectedStateExW(ptr ptr long long)
 @ stdcall InternetGetCookieA(str str ptr ptr)
+@ stdcall InternetGetCookieEx2(wstr wstr long ptr ptr)
 @ stdcall InternetGetCookieExA(str str ptr ptr long ptr)
 @ stdcall InternetGetCookieExW(wstr wstr ptr ptr long ptr)
 @ stdcall InternetGetCookieW(wstr wstr ptr ptr)
@@ -158,6 +205,7 @@
 @ stdcall InternetGetLastResponseInfoW(ptr ptr ptr)
 @ stdcall InternetGetPerSiteCookieDecisionA(str ptr)
 @ stdcall InternetGetPerSiteCookieDecisionW(wstr ptr)
+@ stdcall InternetGetProxyForUrl(ptr wstr ptr)
 @ stdcall InternetGetSecurityInfoByURL(str ptr ptr) InternetGetSecurityInfoByURLA
 @ stdcall InternetGetSecurityInfoByURLA(str ptr ptr)
 @ stdcall InternetGetSecurityInfoByURLW(wstr ptr ptr)
@@ -168,7 +216,7 @@
 @ stdcall InternetInitializeAutoProxyDll(long)
 @ stdcall InternetLockRequestFile(ptr ptr)
 @ stdcall InternetOpenA(str long str str long)
-@ stub InternetOpenServerPushParse
+@ stdcall InternetOpenServerPushParse(ptr ptr ptr)
 @ stdcall InternetOpenUrlA(ptr str str long long long)
 @ stdcall InternetOpenUrlW(ptr wstr wstr long long long)
 @ stdcall InternetOpenW(wstr long wstr wstr long)
@@ -179,16 +227,17 @@
 @ stdcall InternetReadFile(ptr ptr long ptr)
 @ stdcall InternetReadFileExA(ptr ptr long long)
 @ stdcall InternetReadFileExW(ptr ptr long long)
-@ stub InternetSecurityProtocolToStringA
-@ stub InternetSecurityProtocolToStringW
-@ stub InternetServerPushParse
+@ stdcall InternetSecurityProtocolToStringA(long ptr ptr long)
+@ stdcall InternetSecurityProtocolToStringW(long ptr ptr long)
+@ stdcall InternetServerPushParse(ptr ptr long ptr)
 @ stdcall InternetSetCookieA(str str str)
+@ stdcall InternetSetCookieEx2(wstr ptr wstr long ptr)
 @ stdcall InternetSetCookieExA(str str str long long)
 @ stdcall InternetSetCookieExW(wstr wstr wstr long long)
 @ stdcall InternetSetCookieW(wstr wstr wstr)
-@ stub InternetSetDialState
-@ stub InternetSetDialStateA
-@ stub InternetSetDialStateW
+@ stdcall InternetSetDialState(str long long) InternetSetDialStateA
+@ stdcall InternetSetDialStateA(str long long)
+@ stdcall InternetSetDialStateW(wstr long long)
 @ stdcall InternetSetFilePointer(ptr long ptr long long)
 @ stdcall InternetSetOptionA(ptr long ptr long)
 @ stdcall InternetSetOptionExA(ptr long ptr long long)
@@ -196,6 +245,7 @@
 @ stdcall InternetSetOptionW(ptr long ptr long)
 @ stdcall InternetSetPerSiteCookieDecisionA(str long)
 @ stdcall InternetSetPerSiteCookieDecisionW(wstr long)
+@ stdcall InternetSetSecureLegacyServersAppCompat()
 @ stdcall InternetSetStatusCallback(ptr ptr) InternetSetStatusCallbackA
 @ stdcall InternetSetStatusCallbackA(ptr ptr)
 @ stdcall InternetSetStatusCallbackW(ptr ptr)
@@ -210,8 +260,8 @@
 @ stdcall InternetTimeToSystemTimeW(wstr ptr long)
 @ stdcall InternetUnlockRequestFile(ptr)
 @ stdcall InternetWriteFile(ptr ptr long ptr)
-@ stub InternetWriteFileExA
-@ stub InternetWriteFileExW
+@ stdcall InternetWriteFileExA(ptr ptr long long)
+@ stdcall InternetWriteFileExW(ptr ptr long long)
 @ stdcall IsHostInProxyBypassList(long str long)
 @ stdcall IsUrlCacheEntryExpiredA(str long ptr)
 @ stdcall IsUrlCacheEntryExpiredW(wstr long ptr)
@@ -220,6 +270,7 @@
 @ stdcall PrivacyGetZonePreferenceW(long long ptr ptr ptr)
 @ stdcall PrivacySetZonePreferenceW(long long long wstr)
 @ stdcall ReadUrlCacheEntryStream(ptr long ptr ptr long)
+@ stdcall ReadUrlCacheEntryStreamEx(ptr int64 ptr ptr)
 @ stdcall RegisterUrlCacheNotification(ptr long long long long long)
 @ stdcall ResumeSuspendedDownload(long long)
 @ stdcall RetrieveUrlCacheEntryFileA(str ptr ptr long)
@@ -236,14 +287,34 @@
 @ stdcall SetUrlCacheEntryInfoW(wstr ptr long)
 @ stdcall SetUrlCacheGroupAttributeA(int64 long long ptr ptr)
 @ stdcall SetUrlCacheGroupAttributeW(int64 long long ptr ptr)
-@ stub SetUrlCacheHeaderData
-@ stub ShowCertificate
+@ stdcall SetUrlCacheHeaderData(long long)
+@ stdcall ShowCertificate(ptr ptr)
 @ stdcall ShowClientAuthCerts(ptr)
-@ stub ShowSecurityInfo
+@ stdcall ShowSecurityInfo(ptr ptr)
 @ stdcall ShowX509EncodedCertificate(ptr ptr long)
 @ stdcall UnlockUrlCacheEntryFile(str long) UnlockUrlCacheEntryFileA
 @ stdcall UnlockUrlCacheEntryFileA(str long)
 @ stdcall UnlockUrlCacheEntryFileW(wstr long)
 @ stdcall UnlockUrlCacheEntryStream(ptr long)
-@ stub UpdateUrlCacheContentPath
-@ stub UrlZonesDetach
+@ stdcall UpdateUrlCacheContentPath(str)
+@ stdcall UrlCacheCheckEntriesExist(ptr long ptr)
+@ stdcall UrlCacheCloseEntryHandle(ptr)
+@ stdcall UrlCacheContainerSetEntryMaximumAge(wstr long)
+@ stdcall UrlCacheCreateContainer(wstr wstr wstr int64 long)
+@ stdcall UrlCacheFindFirstEntry(wstr long long int64 ptr ptr)
+@ stdcall UrlCacheFindNextEntry(ptr ptr)
+@ stdcall UrlCacheFreeEntryInfo(ptr)
+@ stdcall UrlCacheFreeGlobalSpace(int64 long)
+@ stdcall UrlCacheGetContentPaths(ptr ptr)
+@ stdcall UrlCacheGetEntryInfo(wstr long ptr)
+@ stdcall UrlCacheGetGlobalCacheSize(long ptr ptr)
+@ stdcall UrlCacheGetGlobalLimit(long ptr)
+@ stdcall UrlCacheReadEntryStream(ptr int64 ptr long ptr)
+@ stdcall UrlCacheReloadSettings()
+@ stdcall UrlCacheRetrieveEntryFile(wstr long ptr ptr)
+@ stdcall UrlCacheRetrieveEntryStream(wstr long long ptr ptr)
+@ stdcall UrlCacheServer()
+@ stdcall UrlCacheSetGlobalLimit(long int64)
+@ stdcall UrlCacheUpdateEntryExtraData(wstr long ptr long)
+@ stdcall UrlZonesDetach()
+@ stdcall _GetFileExtensionFromUrl(str long ptr ptr)

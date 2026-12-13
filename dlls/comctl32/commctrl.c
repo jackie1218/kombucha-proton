@@ -3201,3 +3201,14 @@ BOOL COMCTL32_IsThemed(HWND hwnd)
     return FALSE;
 #endif
 }
+
+
+
+/***********************************************************************
+ *		SHGetProcessDword [COMCTL32.389]
+ */
+DWORD WINAPI SHGetProcessDword(DWORD idProcess, LONG iIndex)
+{
+    TRACE("(%lu, %ld)\n", idProcess, iIndex);
+    return 0;
+}

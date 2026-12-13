@@ -242,9 +242,163 @@ BOOL WINAPI PFXExportCertStore( HCERTSTORE store, CRYPT_DATA_BLOB *pfx, const WC
     return PFXExportCertStoreEx( store, pfx, password, NULL, flags );
 }
 
+BOOL WINAPI PFXExportCertStore2( HCERTSTORE store, CRYPT_DATA_BLOB *pfx, const WCHAR *password, DWORD flags )
+{
+    return PFXExportCertStoreEx( store, pfx, password, NULL, flags );
+}
+
+static void reverse_bytes( const BYTE *src, BYTE *dst, DWORD len )
+{
+    DWORD i;
+    for (i = 0; i < len; i++) dst[i] = src[len - i - 1];
+}
+
+static BYTE *export_capi_key( HCRYPTPROV prov, DWORD key_spec, DWORD *out_size )
+{
+    HCRYPTKEY hkey;
+    BYTE *capi_blob = NULL, *bcrypt_blob = NULL;
+    DWORD capi_size, bitlen, mod_len, prime_len, pos, out_pos;
+    BLOBHEADER *hdr;
+    RSAPUBKEY *rsakey;
+    BCRYPT_RSAKEY_BLOB *rsa_hdr;
+
+    if (!CryptGetUserKey( prov, key_spec, &hkey ))
+    {
+        WARN( "CryptGetUserKey failed %08lx\n", GetLastError() );
+        return NULL;
+    }
+
+    /* Query size. */
+    capi_size = 0;
+    if (!CryptExportKey( hkey, 0, PRIVATEKEYBLOB, 0, NULL, &capi_size ))
+    {
+        WARN( "CryptExportKey size query failed %08lx\n", GetLastError() );
+        CryptDestroyKey( hkey );
+        return NULL;
+    }
+
+    capi_blob = CryptMemAlloc( capi_size );
+    if (!capi_blob)
+    {
+        CryptDestroyKey( hkey );
+        return NULL;
+    }
+
+    if (!CryptExportKey( hkey, 0, PRIVATEKEYBLOB, 0, capi_blob, &capi_size ))
+    {
+        WARN( "CryptExportKey failed %08lx\n", GetLastError() );
+        CryptMemFree( capi_blob );
+        CryptDestroyKey( hkey );
+        return NULL;
+    }
+    CryptDestroyKey( hkey );
+
+    hdr = (BLOBHEADER *)capi_blob;
+    rsakey = (RSAPUBKEY *)(hdr + 1);
+    bitlen = rsakey->bitlen;
+    mod_len = bitlen / 8;
+    prime_len = bitlen / 16;
+
+    /* Build BCRYPT_RSAFULLPRIVATE_BLOB. */
+    *out_size = sizeof(BCRYPT_RSAKEY_BLOB) + sizeof(rsakey->pubexp) + mod_len * 2 + prime_len * 5;
+    bcrypt_blob = CryptMemAlloc( *out_size );
+    if (!bcrypt_blob)
+    {
+        CryptMemFree( capi_blob );
+        return NULL;
+    }
+
+    rsa_hdr = (BCRYPT_RSAKEY_BLOB *)bcrypt_blob;
+    rsa_hdr->Magic = BCRYPT_RSAFULLPRIVATE_MAGIC;
+    rsa_hdr->BitLength = bitlen;
+    rsa_hdr->cbPublicExp = sizeof(rsakey->pubexp);
+    rsa_hdr->cbModulus = mod_len;
+    rsa_hdr->cbPrime1 = prime_len;
+    rsa_hdr->cbPrime2 = prime_len;
+
+    out_pos = sizeof(BCRYPT_RSAKEY_BLOB);
+    /* PublicExp (big-endian). */
+    reverse_bytes( (const BYTE *)&rsakey->pubexp, bcrypt_blob + out_pos, sizeof(rsakey->pubexp) );
+    out_pos += sizeof(rsakey->pubexp);
+
+    /* CAPI data starts after BLOBHEADER + RSAPUBKEY. */
+    pos = sizeof(BLOBHEADER) + sizeof(RSAPUBKEY);
+
+    /* Modulus */
+    reverse_bytes( capi_blob + pos, bcrypt_blob + out_pos, mod_len );
+    pos += mod_len; out_pos += mod_len;
+    /* Prime1 */
+    reverse_bytes( capi_blob + pos, bcrypt_blob + out_pos, prime_len );
+    pos += prime_len; out_pos += prime_len;
+    /* Prime2 */
+    reverse_bytes( capi_blob + pos, bcrypt_blob + out_pos, prime_len );
+    pos += prime_len; out_pos += prime_len;
+    /* Exponent1 */
+    reverse_bytes( capi_blob + pos, bcrypt_blob + out_pos, prime_len );
+    pos += prime_len; out_pos += prime_len;
+    /* Exponent2 */
+    reverse_bytes( capi_blob + pos, bcrypt_blob + out_pos, prime_len );
+    pos += prime_len; out_pos += prime_len;
+    /* Coefficient */
+    reverse_bytes( capi_blob + pos, bcrypt_blob + out_pos, prime_len );
+    pos += prime_len; out_pos += prime_len;
+    /* PrivateExponent */
+    reverse_bytes( capi_blob + pos, bcrypt_blob + out_pos, mod_len );
+
+    CryptMemFree( capi_blob );
+    return bcrypt_blob;
+}
+
 BOOL WINAPI PFXExportCertStoreEx( HCERTSTORE store, CRYPT_DATA_BLOB *pfx, const WCHAR *password, void *reserved,
                                   DWORD flags )
 {
     FIXME( "(%p, %p, %p, %p, %08lx): stub\n", store, pfx, password, reserved, flags );
     return FALSE;
+}
+
+BOOL WINAPI I_PFXDecrypt( LPCSTR alg_oid, const BYTE *password, DWORD password_len,
+                          const BYTE *salt, const BYTE *data, DWORD data_len,
+                          BYTE **out_buf, DWORD *out_len, DWORD flags )
+{
+    TRACE( "(%s, %p, %lu, %p, %p, %lu, %p, %p, %#lx)\n", debugstr_a(alg_oid), password,
+           password_len, salt, data, data_len, out_buf, out_len, flags );
+
+    if (out_buf) *out_buf = NULL;
+    if (out_len) *out_len = 0;
+
+    if (!alg_oid || !data || !data_len || !out_buf || !out_len)
+    {
+        SetLastError( E_INVALIDARG );
+        return FALSE;
+    }
+
+    SetLastError( CRYPT_E_UNKNOWN_ALGO );
+    return FALSE;
+}
+
+BOOL WINAPI I_PFXHMAC( LPCSTR alg_oid, const BYTE *password, DWORD password_len,
+                       const BYTE *salt, const BYTE *data, DWORD data_len,
+                       DWORD *iterations, BYTE **out_hmac, DWORD *out_hmac_len, void *reserved )
+{
+    TRACE( "(%s, %p, %lu, %p, %p, %lu, %p, %p, %p, %p)\n", debugstr_a(alg_oid), password,
+           password_len, salt, data, data_len, iterations, out_hmac, out_hmac_len, reserved );
+
+    if (out_hmac) *out_hmac = NULL;
+    if (out_hmac_len) *out_hmac_len = 0;
+
+    if (!alg_oid || !data || !out_hmac || !out_hmac_len)
+    {
+        SetLastError( E_INVALIDARG );
+        return FALSE;
+    }
+
+    SetLastError( CRYPT_E_UNKNOWN_ALGO );
+    return FALSE;
+}
+
+HCERTSTORE WINAPI I_PFXImportCertStoreEx( CRYPT_DATA_BLOB *pfx, const WCHAR *password,
+                                          void *para, DWORD flags, void *reserved )
+{
+    TRACE( "(%p, %p, %p, %#lx, %p)\n", pfx, password, para, flags, reserved );
+    return PFXImportCertStore( pfx, password, flags );
 }
