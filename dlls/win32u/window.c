@@ -6889,7 +6889,7 @@ BOOL WINAPI NtUserSetWindowCompositionAttribute( HWND hwnd,
         RtlSetLastWin32Error( ERROR_INVALID_PARAMETER );
         return FALSE;
     }
-    TRACE( "hwnd %p, attrib %u, size %zu\n", hwnd, data->attrib, data->size );
+    TRACE( "hwnd %p, attrib %u, size %zu\n", hwnd, data->attrib, (size_t)data->size );
     return TRUE;
 }
 

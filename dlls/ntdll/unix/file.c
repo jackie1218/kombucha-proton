@@ -12845,7 +12845,7 @@ NTSTATUS WINAPI NtCreateIoRing( HANDLE *handle, ULONG create_params_size, PVOID 
  */
 NTSTATUS WINAPI NtQueryIoRingCapabilities( SIZE_T length, PVOID capabilities )
 {
-    FIXME( "(%zu, %p) stub\n", length, capabilities );
+    FIXME( "(%zu, %p) stub\n", (size_t)length, capabilities );
     if (!capabilities || !length) return STATUS_INVALID_PARAMETER;
     return STATUS_NOT_IMPLEMENTED;
 }

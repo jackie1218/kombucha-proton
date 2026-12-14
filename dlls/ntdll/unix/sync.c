@@ -4723,7 +4723,7 @@ NTSTATUS WINAPI NtCreateWorkerFactory( HANDLE *handle, ACCESS_MASK access, OBJEC
 {
     FIXME( "(%p, %#x, %p, %p, %p, %p, %p, %u, %zu, %zu) stub\n", handle, (unsigned int)access, attr,
            completion_port, worker_process, start_routine, start_param, (unsigned int)max_threads,
-           stack_reserve, stack_commit );
+           (size_t)stack_reserve, (size_t)stack_commit );
     if (!handle) return STATUS_ACCESS_VIOLATION;
     *handle = NULL;
     return STATUS_NOT_IMPLEMENTED;

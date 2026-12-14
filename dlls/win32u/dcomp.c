@@ -329,7 +329,7 @@ NTSTATUS WINAPI NtDCompositionConnectPipe( const void *name, ULONG flags, HANDLE
 NTSTATUS WINAPI NtDCompositionCreateAndBindSharedSection( HANDLE channel, ULONG resource,
                                                           SIZE_T size, HANDLE *out_section )
 {
-    FIXME( "(%p, %u, %zu, %p) stub\n", channel, resource, size, out_section );
+    FIXME( "(%p, %u, %zu, %p) stub\n", channel, resource, (size_t)size, out_section );
     if (!channel || !out_section) return STATUS_INVALID_PARAMETER;
     *out_section = NULL;
     return STATUS_NOT_IMPLEMENTED;

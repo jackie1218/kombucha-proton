@@ -723,7 +723,7 @@ static void bessel_jy(double nu, double x, double *rj, double *ry)
         double h = nu * xi;
         double b = xi2 * nu;
         double d = 0.0, c, del;
-        double f;
+        double f, rjl, rjpl, rjl1, fact;
         int isign = 1;
         if (h < 1e-30) h = 1e-30;
         c = h;
@@ -742,10 +742,10 @@ static void bessel_jy(double nu, double x, double *rj, double *ry)
         }
 
         /* Downward recurrence to xmu */
-        double rjl = (double)isign * 1e-30;
-        double rjpl = h * rjl;
-        double rjl1 = rjl;
-        double fact = nu * xi;
+        rjl = (double)isign * 1e-30;
+        rjpl = h * rjl;
+        rjl1 = rjl;
+        fact = nu * xi;
         for (i = nl; i >= 1; i--)
         {
             double rjtemp = fact * rjl + rjpl;
@@ -766,6 +766,7 @@ static void bessel_jy(double nu, double x, double *rj, double *ry)
             double e = xmu * dd;
             double fact2 = (fabs(e) < 1e-15) ? 1.0 : sinh(e) / e;
             double gam1, gam2, gampl, gammi, ff, e2, p, q, sum, sum1, c0 = 1.0;
+            double pimu2, fact3, r, h_s, rymu, ry1, rymup, rjmu;
 
             gampl = 1.0 / tgamma(1.0 + xmu);
             gammi = 1.0 / tgamma(1.0 - xmu);
@@ -778,28 +779,29 @@ static void bessel_jy(double nu, double x, double *rj, double *ry)
             e2 = exp(e);
             p = e2 / (gampl * M_PI);
             q = 1.0 / (e2 * M_PI * gammi);
-            double pimu2 = 0.5 * pimu;
-            double fact3 = (fabs(pimu2) < 1e-15) ? 1.0 : sin(pimu2) / pimu2;
-            double r = M_PI * pimu2 * fact3 * fact3;
-            double h_s = -x2 * x2;
+            pimu2 = 0.5 * pimu;
+            fact3 = (fabs(pimu2) < 1e-15) ? 1.0 : sin(pimu2) / pimu2;
+            r = M_PI * pimu2 * fact3 * fact3;
+            h_s = -x2 * x2;
             sum = ff + r * q;
             sum1 = p;
             for (i = 1; i <= 100; i++)
             {
+                double del1;
                 ff = (i * ff + p + q) / (i * i - xmu2);
                 c0 *= h_s / (double)i;
                 p /= (double)i - xmu;
                 q /= (double)i + xmu;
                 del = c0 * (ff + r * q);
                 sum += del;
-                double del1 = c0 * p - (double)i * del;
+                del1 = c0 * p - (double)i * del;
                 sum1 += del1;
                 if (fabs(del) < (1.0 + fabs(sum)) * 1e-16) break;
             }
-            double rymu = -sum;
-            double ry1 = -sum1 * xi2;
-            double rymup = xmu * xi * rymu - ry1;
-            double rjmu = (2.0 / (M_PI * x)) / (rymup - f * rymu);
+            rymu = -sum;
+            ry1 = -sum1 * xi2;
+            rymup = xmu * xi * rymu - ry1;
+            rjmu = (2.0 / (M_PI * x)) / (rymup - f * rymu);
 
             fact = rjmu / rjl;
             *rj = rjl1 * fact;
@@ -828,6 +830,7 @@ static void bessel_jy(double nu, double x, double *rj, double *ry)
             double dlr = cr * dr - ci * di;
             double dli = cr * di + ci * dr;
             double temp = p * dlr - q * dli;
+            double gam, rjmu, rymu, rymup, ry1;
             q = p * dli + q * dlr;
             p = temp;
             for (i = 2; i <= 10000; i++)
@@ -851,12 +854,12 @@ static void bessel_jy(double nu, double x, double *rj, double *ry)
                 p = temp;
                 if (fabs(dlr - 1.0) + fabs(dli) < 1e-15) break;
             }
-            double gam = (p - f) / q;
-            double rjmu = sqrt((2.0 / (M_PI * x)) / ((p - f) * gam + q));
+            gam = (p - f) / q;
+            rjmu = sqrt((2.0 / (M_PI * x)) / ((p - f) * gam + q));
             if (rjl < 0.0) rjmu = -rjmu;
-            double rymu = rjmu * gam;
-            double rymup = rymu * (p + q / gam);
-            double ry1 = xmu * xi * rymu - rymup;
+            rymu = rjmu * gam;
+            rymup = rymu * (p + q / gam);
+            ry1 = xmu * xi * rymu - rymup;
 
             fact = rjmu / rjl;
             *rj = rjl1 * fact;
@@ -942,6 +945,7 @@ static void bessel_ik(double nu, double x, double *ri, double *rk)
     double h = nu * xi;
     double b = xi2 * nu;
     double d = 0.0, c, del;
+    double ril, ripl, ril1, fact, f, rkmu, rk1, rkmup, rimu;
     int i;
 
     if (h < 1e-30) h = 1e-30;
@@ -956,10 +960,10 @@ static void bessel_ik(double nu, double x, double *ri, double *rk)
         if (fabs(del - 1.0) < 1e-15) break;
     }
 
-    double ril = 1e-30;
-    double ripl = h * ril;
-    double ril1 = ril;
-    double fact = nu * xi;
+    ril = 1e-30;
+    ripl = h * ril;
+    ril1 = ril;
+    fact = nu * xi;
     for (i = nl; i >= 1; i--)
     {
         double ritemp = fact * ril + ripl;
@@ -967,9 +971,8 @@ static void bessel_ik(double nu, double x, double *ri, double *rk)
         ripl = fact * ritemp + ril;
         ril = ritemp;
     }
-    double f = ripl / ril;
+    f = ripl / ril;
 
-    double rkmu, rk1;
     if (x < 2.0)
     {
         double x2 = 0.5 * x;
@@ -992,13 +995,14 @@ static void bessel_ik(double nu, double x, double *ri, double *rk)
         double sum1 = p;
         for (i = 1; i <= 100; i++)
         {
+            double del1;
             ff = (i * ff + p + q) / (i * i - xmu2);
             c0 *= dd2 / (double)i;
             p /= (double)i - xmu;
             q /= (double)i + xmu;
             del = c0 * ff;
             sum += del;
-            double del1 = c0 * (p - (double)i * ff);
+            del1 = c0 * (p - (double)i * ff);
             sum1 += del1;
             if (fabs(del) < fabs(sum) * 1e-16) break;
         }
@@ -1017,9 +1021,10 @@ static void bessel_ik(double nu, double x, double *ri, double *rk)
         double s = 1.0 + q_tot * delh;
         for (i = 2; i <= 10000; i++)
         {
+            double qnew, dels;
             a -= 2 * (i - 1);
             c_cf = -a * c_cf / (double)i;
-            double qnew = (q1 - bb * q2) / a;
+            qnew = (q1 - bb * q2) / a;
             q1 = q2;
             q2 = qnew;
             q_tot += c_cf * qnew;
@@ -1027,7 +1032,7 @@ static void bessel_ik(double nu, double x, double *ri, double *rk)
             dd = 1.0 / (bb + a * dd);
             delh = (bb * dd - 1.0) * delh;
             h_cf += delh;
-            double dels = q_tot * delh;
+            dels = q_tot * delh;
             s += dels;
             if (fabs(dels / s) < 1e-15) break;
         }
@@ -1036,8 +1041,8 @@ static void bessel_ik(double nu, double x, double *ri, double *rk)
         rk1 = rkmu * (xmu + x + 0.5 - h_cf) * xi;
     }
 
-    double rkmup = xmu * xi * rkmu - rk1;
-    double rimu = xi / (f * rkmu - rkmup);
+    rkmup = xmu * xi * rkmu - rk1;
+    rimu = xi / (f * rkmu - rkmup);
     *ri = (rimu * ril1) / ril;
     for (i = 1; i <= nl; i++)
     {

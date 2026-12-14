@@ -585,7 +585,6 @@ float __cdecl _WStofx(const wchar_t *buf, wchar_t **buf_end, LONG exp, int *err)
  * ========================================================================= */
 
 typedef void (__cdecl *_PVFV)(void);
-extern int __cdecl _crt_atexit(_PVFV);
 
 void __cdecl MSVCP__Atexit(void (__cdecl *func)(void))
 {

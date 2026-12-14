@@ -5971,7 +5971,7 @@ NTSTATUS WINAPI NtCreateProfileEx( HANDLE *handle, HANDLE process, PVOID base, S
                                    PVOID buffer, ULONG buffer_size, KPROFILE_SOURCE source,
                                    USHORT group_count, USHORT *group_affinity )
 {
-    FIXME( "(%p, %p, %p, %zu, %u, %p, %u, %u, %u, %p) stub\n", handle, process, base, size,
+    FIXME( "(%p, %p, %p, %zu, %u, %p, %u, %u, %u, %p) stub\n", handle, process, base, (size_t)size,
            (unsigned int)bucket_size, buffer, (unsigned int)buffer_size, source, group_count, group_affinity );
     if (!handle) return STATUS_ACCESS_VIOLATION;
     *handle = NULL;

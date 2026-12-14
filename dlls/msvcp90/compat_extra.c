@@ -2655,7 +2655,7 @@ void __cdecl agent_wait_for_one(size_t count, Concurrency_agent **agents,
     LeaveCriticalSection(&agent_table_cs);
 
     wait_res = WaitForMultipleObjects((DWORD)n, handles, FALSE, timeout);
-    if (wait_res >= WAIT_OBJECT_0 && wait_res < WAIT_OBJECT_0 + n)
+    if (wait_res < WAIT_OBJECT_0 + n)
     {
         size_t idx = wait_res - WAIT_OBJECT_0;
         if (index_out)
