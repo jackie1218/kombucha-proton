@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define IPHLPAPI_DLL_LINKAGE
 #include "windef.h"
 #include "winbase.h"
 #include "winerror.h"

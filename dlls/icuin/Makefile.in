@@ -1,6 +1,6 @@
 MODULE = icuin.dll
 
-EXTRADLLFLAGS = -Wl,-noentry
+EXTRADLLFLAGS = -Wb,--data-only -Wb,--prefer-native
 
 SOURCES = \
 	icuin.spec

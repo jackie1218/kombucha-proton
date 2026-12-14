@@ -352,7 +352,7 @@ RPC_STATUS RPC_ENTRY RpcSmSwapClientAllocFree(RPC_CLIENT_ALLOC_FN alloc_fn, RPC_
     return RPC_S_OK;
 }
 
-void * RPC_ENTRY NdrRpcSmClientAllocate(size_t size)
+void * RPC_ENTRY NdrRpcSmClientAllocate(SIZE_T size)
 {
     return RpcSsAllocate(size);
 }
@@ -362,7 +362,7 @@ void RPC_ENTRY NdrRpcSmClientFree(void *node)
     RpcSsFree(node);
 }
 
-void * RPC_ENTRY NdrRpcSsDefaultAllocate(size_t size)
+void * RPC_ENTRY NdrRpcSsDefaultAllocate(SIZE_T size)
 {
     return default_rpcss_alloc(size);
 }
@@ -727,7 +727,7 @@ void RPC_VAR_ENTRY NdrMesProcEncodeDecode2(handle_t handle, const MIDL_STUB_DESC
     RpcRaiseException(RPC_S_CANNOT_SUPPORT);
 }
 
-size_t RPC_ENTRY NdrMesSimpleTypeAlignSize(handle_t handle)
+SIZE_T RPC_ENTRY NdrMesSimpleTypeAlignSize(handle_t handle)
 {
     TRACE("(%p)\n", handle);
     return 16;
@@ -746,14 +746,14 @@ void RPC_ENTRY NdrMesSimpleTypeEncode(handle_t handle, const MIDL_STUB_DESC *stu
     FIXME("(%p, %p, %p, %d)\n", handle, stub_desc, obj, size);
 }
 
-size_t RPC_ENTRY NdrMesTypeAlignSize(handle_t handle, const MIDL_STUB_DESC *stub_desc,
+SIZE_T RPC_ENTRY NdrMesTypeAlignSize(handle_t handle, const MIDL_STUB_DESC *stub_desc,
         PFORMAT_STRING fmt, const void *obj)
 {
     FIXME("(%p, %p, %p, %p)\n", handle, stub_desc, fmt, obj);
     return 16;
 }
 
-size_t RPC_ENTRY NdrMesTypeAlignSize2(handle_t handle, const MIDL_TYPE_PICKLING_INFO *pickling_info,
+SIZE_T RPC_ENTRY NdrMesTypeAlignSize2(handle_t handle, const MIDL_TYPE_PICKLING_INFO *pickling_info,
         const MIDL_STUB_DESC *stub_desc, PFORMAT_STRING fmt, const void *obj)
 {
     FIXME("(%p, %p, %p, %p, %p)\n", handle, pickling_info, stub_desc, fmt, obj);

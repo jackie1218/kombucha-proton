@@ -42,7 +42,7 @@ DWORD APIENTRY MprInfoCreate(DWORD version, LPVOID *new_header)
         return ERROR_INVALID_PARAMETER;
 
     size = FIELD_OFFSET(RTR_INFO_BLOCK_HEADER, TocEntry);
-    hdr = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size);
+    hdr = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*hdr));
     if (!hdr)
         return ERROR_NOT_ENOUGH_MEMORY;
 

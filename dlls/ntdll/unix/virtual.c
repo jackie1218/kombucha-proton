@@ -8135,6 +8135,23 @@ static NTSTATUS check_lock_memory_privilege(void)
     return status;
 }
 
+static NTSTATUS lock_fault_page( char *p, BOOL write_touch )
+{
+    __TRY
+    {
+        if (write_touch)
+            __sync_fetch_and_or( (volatile char *)p, 0 );
+        else
+            (void)*(volatile char *)p;
+    }
+    __EXCEPT
+    {
+        return STATUS_ACCESS_VIOLATION;
+    }
+    __ENDTRY
+    return STATUS_SUCCESS;
+}
+
 /***********************************************************************
  *             NtLockVirtualMemory   (NTDLL.@)
  *             ZwLockVirtualMemory   (NTDLL.@)
@@ -8142,8 +8159,8 @@ static NTSTATUS check_lock_memory_privilege(void)
 NTSTATUS WINAPI NtLockVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_T *size_ptr, ULONG map_type )
 {
     unsigned int status = STATUS_SUCCESS;
-    void *orig_addr, *base;
-    SIZE_T orig_size, size;
+    void *orig_addr = NULL, *base = NULL;
+    SIZE_T orig_size = 0, size = 0;
     BOOL is_self = FALSE;
     sigset_t sigset;
     char *p, *end;
@@ -8262,30 +8279,7 @@ NTSTATUS WINAPI NtLockVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_T *si
             /* Pass 2 (outside virtual_mutex): Fault in pages without risk of fault-handler deadlock */
             for (p = base, idx = 0; p < end; p += page_size, idx++)
             {
-                if (ww_map[idx] && use_kernel_writewatch)
-                {
-                    __TRY
-                    {
-                        __sync_fetch_and_or( (volatile char *)p, 0 );
-                    }
-                    __EXCEPT
-                    {
-                        status = STATUS_ACCESS_VIOLATION;
-                    }
-                    __ENDTRY
-                }
-                else
-                {
-                    __TRY
-                    {
-                        (void)*(volatile char *)p;
-                    }
-                    __EXCEPT
-                    {
-                        status = STATUS_ACCESS_VIOLATION;
-                    }
-                    __ENDTRY
-                }
+                status = lock_fault_page( p, ww_map[idx] && use_kernel_writewatch );
                 if (status) break;
             }
         }
@@ -10824,7 +10818,7 @@ NTSTATUS WINAPI NtPssCaptureVaSpaceBulk( HANDLE process, PVOID base_address, PVO
     SIZE_T out_len = 0;
     NTSTATUS status;
 
-    TRACE( "(%p, %p, %p, %zu, %p)\n", process, base_address, bulk_info, bulk_size, ret_size );
+    TRACE( "(%p, %p, %p, %zu, %p)\n", process, base_address, bulk_info, (size_t)bulk_size, ret_size );
 
     if (!bulk_info || bulk_size < sizeof(mbi))
     {
@@ -10850,7 +10844,7 @@ NTSTATUS WINAPI NtCreateEnclave( HANDLE process, PVOID *base_address, ULONG_PTR 
                                  ULONG info_len, ULONG *enclave_error )
 {
     FIXME( "(%p, %p, %#lx, %zu, %zu, %u, %p, %u, %p) stub\n", process, base_address,
-           (unsigned long)zero_bits, size, initial_commit, (unsigned int)enclave_type,
+           (unsigned long)zero_bits, (size_t)size, (size_t)initial_commit, (unsigned int)enclave_type,
            enclave_info, (unsigned int)info_len, enclave_error );
     if (enclave_error) *enclave_error = 0;
     return STATUS_NOT_SUPPORTED;
@@ -10876,7 +10870,7 @@ NTSTATUS WINAPI NtLoadEnclaveData( HANDLE process, PVOID base_address, PVOID buf
                                    ULONG protect, PVOID page_info, ULONG info_len,
                                    SIZE_T *num_written, ULONG *enclave_error )
 {
-    FIXME( "(%p, %p, %p, %zu, %#x, %p, %u, %p, %p) stub\n", process, base_address, buffer, buffer_size,
+    FIXME( "(%p, %p, %p, %zu, %#x, %p, %u, %p, %p) stub\n", process, base_address, buffer, (size_t)buffer_size,
            (unsigned int)protect, page_info, (unsigned int)info_len, num_written, enclave_error );
     if (num_written) *num_written = 0;
     if (enclave_error) *enclave_error = 0;

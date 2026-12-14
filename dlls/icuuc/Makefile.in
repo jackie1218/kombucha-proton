@@ -1,6 +1,6 @@
 MODULE = icuuc.dll
 
-EXTRADLLFLAGS = -Wl,-noentry
+EXTRADLLFLAGS = -Wb,--data-only -Wb,--prefer-native
 
 SOURCES = \
 	icuuc.spec

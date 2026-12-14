@@ -2825,7 +2825,7 @@ NTSTATUS WINAPI NtChangeProcessState( HANDLE state_change, HANDLE process_handle
                                       PVOID extended_info, SIZE_T extended_info_len, ULONG reserved )
 {
     FIXME( "(%p, %p, %u, %p, %zu, %#x) stub\n", state_change, process_handle, (unsigned int)change_type,
-           extended_info, extended_info_len, (unsigned int)reserved );
+           extended_info, (size_t)extended_info_len, (unsigned int)reserved );
     return state_change ? STATUS_NOT_IMPLEMENTED : STATUS_INVALID_HANDLE;
 }
 

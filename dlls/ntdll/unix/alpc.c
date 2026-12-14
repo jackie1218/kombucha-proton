@@ -23,6 +23,7 @@
 #endif
 
 #include "ntstatus.h"
+#define WIN32_NO_STATUS
 #include "wine/debug.h"
 #include "wine/server.h"
 #include "unix_private.h"
@@ -108,7 +109,7 @@ NTSTATUS WINAPI NtAlpcConnectPortEx( HANDLE *port_handle, OBJECT_ATTRIBUTES *con
 NTSTATUS WINAPI NtAlpcCreatePortSection( HANDLE port, ULONG flags, HANDLE section, SIZE_T section_size,
                                          HANDLE *alpc_section, SIZE_T *actual_size )
 {
-    FIXME( "(%p, %#x, %p, %zu, %p, %p) stub\n", port, (unsigned int)flags, section, section_size,
+    FIXME( "(%p, %#x, %p, %zu, %p, %p) stub\n", port, (unsigned int)flags, section, (size_t)section_size,
            alpc_section, actual_size );
     if (!alpc_section) return STATUS_INVALID_PARAMETER;
     *alpc_section = NULL;
@@ -117,7 +118,7 @@ NTSTATUS WINAPI NtAlpcCreatePortSection( HANDLE port, ULONG flags, HANDLE sectio
 
 NTSTATUS WINAPI NtAlpcCreateResourceReserve( HANDLE port, ULONG flags, SIZE_T msg_size, HANDLE *resource_id )
 {
-    FIXME( "(%p, %#x, %zu, %p) stub\n", port, (unsigned int)flags, msg_size, resource_id );
+    FIXME( "(%p, %#x, %zu, %p) stub\n", port, (unsigned int)flags, (size_t)msg_size, resource_id );
     if (!resource_id) return STATUS_INVALID_PARAMETER;
     *resource_id = NULL;
     return port ? STATUS_NOT_IMPLEMENTED : STATUS_INVALID_HANDLE;
