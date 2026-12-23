@@ -204,6 +204,13 @@ struct d2d_device_context
     ID3D11Buffer *ib;
     unsigned int vb_stride;
     ID3D11Buffer *vb;
+    ID3D11Buffer *unit_quad_vb;
+    ID3D11Buffer *scratch_vb;
+    unsigned int scratch_vb_size;
+    unsigned int scratch_vb_offset;
+    ID3D11Buffer *scratch_ib;
+    unsigned int scratch_ib_size;
+    unsigned int scratch_ib_offset;
     ID3D11RasterizerState *rs;
     ID3D11BlendState *bs;
     ID3D11SamplerState *sampler_states
@@ -221,6 +228,9 @@ struct d2d_device_context
     struct d2d_clip_stack clip_stack;
 
     struct d2d_indexed_objects vertex_buffers;
+    IDWriteFactory2 *dwrite_factory;
+    struct d2d_glyph_cache_entry *glyph_cache;
+    UINT64 glyph_cache_clock;
 };
 
 HRESULT d2d_d3d_create_render_target(struct d2d_device *device, IDXGISurface *surface, IUnknown *outer_unknown,

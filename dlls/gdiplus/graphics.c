@@ -511,40 +511,375 @@ static GpStatus get_clip_hrgn(GpGraphics *graphics, HRGN *hrgn)
     return stat;
 }
 
+static inline ARGB color_over_opaque_bg(ARGB bg, ARGB fg)
+{
+    UINT fg_a = (fg >> 24) & 0xff;
+    UINT bg_a = 0xff - fg_a;
+    UINT r = ((bg >> 16) & 0xff) * bg_a + ((fg >> 16) & 0xff) * fg_a;
+    UINT g = ((bg >> 8) & 0xff) * bg_a + ((fg >> 8) & 0xff) * fg_a;
+    UINT b = (bg & 0xff) * bg_a + (fg & 0xff) * fg_a;
+
+    r = (r + 1 + (r >> 8)) >> 8;
+    g = (g + 1 + (g >> 8)) >> 8;
+    b = (b + 1 + (b >> 8)) >> 8;
+    return 0xff000000u | (r << 16) | (g << 8) | b;
+}
+
+static inline ARGB color_over_fgpremult_opaque_bg(ARGB bg, ARGB fg)
+{
+    UINT fg_a = (fg >> 24) & 0xff;
+    UINT bg_a = 0xff - fg_a;
+    UINT r = ((bg >> 16) & 0xff) * bg_a;
+    UINT g = ((bg >> 8) & 0xff) * bg_a;
+    UINT b = (bg & 0xff) * bg_a;
+
+    r = (BYTE)(((r + 1 + (r >> 8)) >> 8) + ((fg >> 16) & 0xff));
+    g = (BYTE)(((g + 1 + (g >> 8)) >> 8) + ((fg >> 8) & 0xff));
+    b = (BYTE)(((b + 1 + (b >> 8)) >> 8) + (fg & 0xff));
+    return 0xff000000u | (r << 16) | (g << 8) | b;
+}
+
+static inline ARGB unpremul_32bppPARGB(DWORD px)
+{
+    BYTE a = px >> 24;
+
+    if (!a || a == 0xff)
+        return px;
+    else
+    {
+        DWORD scaled_q = (255u << 15) / a;
+        BYTE r = ((px >> 16) & 0xff) > a ? 0xff : (BYTE)((((px >> 16) & 0xff) * scaled_q) >> 15);
+        BYTE g = ((px >> 8) & 0xff) > a ? 0xff : (BYTE)((((px >> 8) & 0xff) * scaled_q) >> 15);
+        BYTE b = (px & 0xff) > a ? 0xff : (BYTE)(((px & 0xff) * scaled_q) >> 15);
+        return ((ARGB)a << 24) | ((ARGB)r << 16) | ((ARGB)g << 8) | b;
+    }
+}
+
+static inline DWORD premul_32bppPARGB(ARGB color)
+{
+    DWORD a = (color >> 24) & 0xff;
+    DWORD r, g, b;
+
+    if (a == 0xff)
+        return color;
+    if (!a)
+        return 0;
+
+    r = ((color >> 16) & 0xff) * a + 128;
+    g = ((color >> 8) & 0xff) * a + 128;
+    b = (color & 0xff) * a + 128;
+    r = (r + (r >> 8)) >> 8;
+    g = (g + (g >> 8)) >> 8;
+    b = (b + (b >> 8)) >> 8;
+    return (a << 24) | (r << 16) | (g << 8) | b;
+}
+
+static void blend_bmp_scanline(GpBitmap *dst_bitmap, const DWORD *src, INT dst_x, INT dst_y,
+    INT count, CompositingMode comp_mode, BOOL fg_premult)
+{
+    INT i;
+
+    if (dst_bitmap->bits)
+    {
+        BYTE *dst_row = dst_bitmap->bits + (INT_PTR)dst_bitmap->stride * dst_y;
+
+        switch (dst_bitmap->format)
+        {
+        case PixelFormat32bppARGB:
+        {
+            DWORD *dst = (DWORD *)dst_row + dst_x;
+
+            if (comp_mode == CompositingModeSourceCopy)
+            {
+                for (i = 0; i < count; i++)
+                {
+                    ARGB src_color = src[i];
+                    dst[i] = (src_color & 0xff000000) ? src_color : 0;
+                }
+            }
+            else if (fg_premult)
+            {
+                for (i = 0; i < count; i++)
+                {
+                    ARGB src_color = src[i];
+                    DWORD alpha = src_color & 0xff000000;
+
+                    if (!alpha)
+                        continue;
+                    if (alpha == 0xff000000)
+                        dst[i] = src_color;
+                    else
+                    {
+                        ARGB dst_color = dst[i];
+                        if ((dst_color & 0xff000000) == 0xff000000)
+                            dst[i] = color_over_fgpremult_opaque_bg(dst_color, src_color);
+                        else
+                            dst[i] = color_over_fgpremult(dst_color, src_color);
+                    }
+                }
+            }
+            else
+            {
+                for (i = 0; i < count; i++)
+                {
+                    ARGB src_color = src[i];
+                    DWORD alpha = src_color & 0xff000000;
+
+                    if (!alpha)
+                        continue;
+                    if (alpha == 0xff000000)
+                        dst[i] = src_color;
+                    else
+                    {
+                        ARGB dst_color = dst[i];
+                        if ((dst_color & 0xff000000) == 0xff000000)
+                            dst[i] = color_over_opaque_bg(dst_color, src_color);
+                        else if (!(dst_color & 0xff000000))
+                            dst[i] = src_color;
+                        else
+                            dst[i] = color_over(dst_color, src_color);
+                    }
+                }
+            }
+            return;
+        }
+        case PixelFormat32bppPARGB:
+        {
+            DWORD *dst = (DWORD *)dst_row + dst_x;
+
+            if (comp_mode == CompositingModeSourceCopy)
+            {
+                for (i = 0; i < count; i++)
+                {
+                    ARGB src_color = src[i];
+                    dst[i] = (src_color & 0xff000000) ? premul_32bppPARGB(src_color) : 0;
+                }
+            }
+            else if (fg_premult)
+            {
+                for (i = 0; i < count; i++)
+                {
+                    ARGB src_color = src[i];
+                    DWORD alpha = src_color & 0xff000000;
+
+                    if (!alpha)
+                        continue;
+                    if (alpha == 0xff000000)
+                        dst[i] = src_color;
+                    else
+                    {
+                        DWORD dst_px = dst[i];
+                        if ((dst_px & 0xff000000) == 0xff000000)
+                            dst[i] = color_over_fgpremult_opaque_bg(dst_px, src_color);
+                        else
+                            dst[i] = premul_32bppPARGB(color_over_fgpremult(unpremul_32bppPARGB(dst_px), src_color));
+                    }
+                }
+            }
+            else
+            {
+                for (i = 0; i < count; i++)
+                {
+                    ARGB src_color = src[i];
+                    DWORD alpha = src_color & 0xff000000;
+
+                    if (!alpha)
+                        continue;
+                    if (alpha == 0xff000000)
+                        dst[i] = src_color;
+                    else
+                    {
+                        DWORD dst_px = dst[i];
+                        if ((dst_px & 0xff000000) == 0xff000000)
+                            dst[i] = color_over_opaque_bg(dst_px, src_color);
+                        else if (!(dst_px & 0xff000000))
+                            dst[i] = premul_32bppPARGB(src_color);
+                        else
+                            dst[i] = premul_32bppPARGB(color_over(unpremul_32bppPARGB(dst_px), src_color));
+                    }
+                }
+            }
+            return;
+        }
+        case PixelFormat32bppRGB:
+        {
+            DWORD *dst = (DWORD *)dst_row + dst_x;
+
+            if (comp_mode == CompositingModeSourceCopy)
+            {
+                for (i = 0; i < count; i++)
+                {
+                    ARGB src_color = src[i];
+                    dst[i] = (src_color & 0xff000000) ? (src_color & 0x00ffffff) : 0;
+                }
+            }
+            else if (fg_premult)
+            {
+                for (i = 0; i < count; i++)
+                {
+                    ARGB src_color = src[i];
+                    DWORD alpha = src_color & 0xff000000;
+
+                    if (!alpha)
+                        continue;
+                    if (alpha == 0xff000000)
+                        dst[i] = src_color & 0x00ffffff;
+                    else
+                        dst[i] = color_over_fgpremult_opaque_bg(dst[i], src_color) & 0x00ffffff;
+                }
+            }
+            else
+            {
+                for (i = 0; i < count; i++)
+                {
+                    ARGB src_color = src[i];
+                    DWORD alpha = src_color & 0xff000000;
+
+                    if (!alpha)
+                        continue;
+                    if (alpha == 0xff000000)
+                        dst[i] = src_color & 0x00ffffff;
+                    else
+                        dst[i] = color_over_opaque_bg(dst[i], src_color) & 0x00ffffff;
+                }
+            }
+            return;
+        }
+        case PixelFormat24bppRGB:
+        {
+            BYTE *dst = dst_row + (INT_PTR)dst_x * 3;
+
+            if (comp_mode == CompositingModeSourceCopy)
+            {
+                for (i = 0; i < count; i++, dst += 3)
+                {
+                    ARGB src_color = src[i];
+                    if (!(src_color & 0xff000000))
+                    {
+                        dst[0] = 0;
+                        dst[1] = 0;
+                        dst[2] = 0;
+                    }
+                    else
+                    {
+                        dst[0] = (BYTE)src_color;
+                        dst[1] = (BYTE)(src_color >> 8);
+                        dst[2] = (BYTE)(src_color >> 16);
+                    }
+                }
+            }
+            else if (fg_premult)
+            {
+                for (i = 0; i < count; i++, dst += 3)
+                {
+                    ARGB src_color = src[i];
+                    UINT fg_a = (src_color >> 24) & 0xff;
+
+                    if (!fg_a)
+                        continue;
+                    if (fg_a == 0xff)
+                    {
+                        dst[0] = (BYTE)src_color;
+                        dst[1] = (BYTE)(src_color >> 8);
+                        dst[2] = (BYTE)(src_color >> 16);
+                    }
+                    else
+                    {
+                        UINT bg_a = 0xff - fg_a;
+                        UINT b = dst[0] * bg_a;
+                        UINT g = dst[1] * bg_a;
+                        UINT r = dst[2] * bg_a;
+
+                        dst[0] = (BYTE)(((b + 1 + (b >> 8)) >> 8) + (src_color & 0xff));
+                        dst[1] = (BYTE)(((g + 1 + (g >> 8)) >> 8) + ((src_color >> 8) & 0xff));
+                        dst[2] = (BYTE)(((r + 1 + (r >> 8)) >> 8) + ((src_color >> 16) & 0xff));
+                    }
+                }
+            }
+            else
+            {
+                for (i = 0; i < count; i++, dst += 3)
+                {
+                    ARGB src_color = src[i];
+                    UINT fg_a = (src_color >> 24) & 0xff;
+
+                    if (!fg_a)
+                        continue;
+                    if (fg_a == 0xff)
+                    {
+                        dst[0] = (BYTE)src_color;
+                        dst[1] = (BYTE)(src_color >> 8);
+                        dst[2] = (BYTE)(src_color >> 16);
+                    }
+                    else
+                    {
+                        UINT bg_a = 0xff - fg_a;
+                        UINT b = dst[0] * bg_a + (src_color & 0xff) * fg_a;
+                        UINT g = dst[1] * bg_a + ((src_color >> 8) & 0xff) * fg_a;
+                        UINT r = dst[2] * bg_a + ((src_color >> 16) & 0xff) * fg_a;
+
+                        dst[0] = (BYTE)((b + 1 + (b >> 8)) >> 8);
+                        dst[1] = (BYTE)((g + 1 + (g >> 8)) >> 8);
+                        dst[2] = (BYTE)((r + 1 + (r >> 8)) >> 8);
+                    }
+                }
+            }
+            return;
+        }
+        default:
+            break;
+        }
+    }
+
+    for (i = 0; i < count; i++)
+    {
+        ARGB dst_color, src_color = src[i];
+
+        if (comp_mode == CompositingModeSourceCopy)
+        {
+            if (!(src_color & 0xff000000))
+                GdipBitmapSetPixel(dst_bitmap, dst_x + i, dst_y, 0);
+            else
+                GdipBitmapSetPixel(dst_bitmap, dst_x + i, dst_y, src_color);
+        }
+        else
+        {
+            if (!(src_color & 0xff000000))
+                continue;
+
+            GdipBitmapGetPixel(dst_bitmap, dst_x + i, dst_y, &dst_color);
+            if (fg_premult)
+                GdipBitmapSetPixel(dst_bitmap, dst_x + i, dst_y, color_over_fgpremult(dst_color, src_color));
+            else
+                GdipBitmapSetPixel(dst_bitmap, dst_x + i, dst_y, color_over(dst_color, src_color));
+        }
+    }
+}
+
 /* Draw ARGB data to the given graphics object */
 static GpStatus alpha_blend_bmp_pixels(GpGraphics *graphics, INT dst_x, INT dst_y,
     const BYTE *src, INT src_width, INT src_height, INT src_stride, const PixelFormat fmt)
 {
     GpBitmap *dst_bitmap = (GpBitmap*)graphics->image;
-    INT x, y;
     CompositingMode comp_mode = graphics->compmode;
+    BOOL fg_premult = !!(fmt & PixelFormatPAlpha);
+    INT x0, x1, y0, y1, y;
 
-    for (y=0; y<src_height; y++)
+    if (!dst_bitmap || src_width <= 0 || src_height <= 0 ||
+        dst_bitmap->width <= 0 || dst_bitmap->height <= 0)
+        return Ok;
+
+    x0 = dst_x < 0 ? -dst_x : 0;
+    y0 = dst_y < 0 ? -dst_y : 0;
+    x1 = dst_x + src_width > dst_bitmap->width ? dst_bitmap->width - dst_x : src_width;
+    y1 = dst_y + src_height > dst_bitmap->height ? dst_bitmap->height - dst_y : src_height;
+    if (x0 >= x1 || y0 >= y1)
+        return Ok;
+
+    for (y = y0; y < y1; y++)
     {
-        for (x=0; x<src_width; x++)
-        {
-            ARGB dst_color, src_color;
-            src_color = ((ARGB*)(src + src_stride * y))[x];
-
-            if (comp_mode == CompositingModeSourceCopy)
-            {
-                if (!(src_color & 0xff000000))
-                    GdipBitmapSetPixel(dst_bitmap, x+dst_x, y+dst_y, 0);
-                else
-                    GdipBitmapSetPixel(dst_bitmap, x+dst_x, y+dst_y, src_color);
-            }
-            else
-            {
-                if (!(src_color & 0xff000000))
-                    continue;
-
-                GdipBitmapGetPixel(dst_bitmap, x+dst_x, y+dst_y, &dst_color);
-                if (fmt & PixelFormatPAlpha)
-                    GdipBitmapSetPixel(dst_bitmap, x+dst_x, y+dst_y, color_over_fgpremult(dst_color, src_color));
-                else
-                    GdipBitmapSetPixel(dst_bitmap, x+dst_x, y+dst_y, color_over(dst_color, src_color));
-            }
-        }
+        const DWORD *src_row = (const DWORD *)(src + (INT_PTR)src_stride * y) + x0;
+        blend_bmp_scanline(dst_bitmap, src_row, dst_x + x0, dst_y + y, x1 - x0, comp_mode, fg_premult);
     }
 
     return Ok;
@@ -737,12 +1072,47 @@ static GpStatus alpha_blend_pixels(GpGraphics *graphics, INT dst_x, INT dst_y,
     return alpha_blend_pixels_hrgn(graphics, dst_x, dst_y, src, src_width, src_height, src_stride, NULL, fmt);
 }
 
-static ARGB blend_colors(ARGB start, ARGB end, REAL position)
+static inline ARGB blend_colors_pos(ARGB start, ARGB end, INT pos)
 {
     INT start_a, end_a, final_a;
-    INT pos;
 
-    pos = gdip_round(position * 0xff);
+    if ((UINT)pos <= 0xff)
+    {
+        UINT sa = (start >> 24) & 0xff;
+        UINT ea = (end >> 24) & 0xff;
+
+        if (pos == 0)
+            return sa ? start : 0;
+        if (pos == 0xff)
+            return ea ? end : 0;
+        if (sa == ea)
+        {
+            UINT inv_pos, r, g, b;
+
+            if (!sa) return 0;
+            if (start == end) return start;
+            inv_pos = 0xff - (UINT)pos;
+            r = ((start >> 16) & 0xff) * inv_pos + ((end >> 16) & 0xff) * (UINT)pos;
+            g = ((start >> 8) & 0xff) * inv_pos + ((end >> 8) & 0xff) * (UINT)pos;
+            b = (start & 0xff) * inv_pos + (end & 0xff) * (UINT)pos;
+            r = (r + 1 + (r >> 8)) >> 8;
+            g = (g + 1 + (g >> 8)) >> 8;
+            b = (b + 1 + (b >> 8)) >> 8;
+            return (sa << 24) | (r << 16) | (g << 8) | b;
+        }
+        if (!sa)
+        {
+            UINT fa = ea * (UINT)pos;
+            if (fa < 0xff) return 0;
+            return (((fa + 1 + (fa >> 8)) >> 8) << 24) | (end & 0x00ffffff);
+        }
+        if (!ea)
+        {
+            UINT fa = sa * (0xff - (UINT)pos);
+            if (fa < 0xff) return 0;
+            return (((fa + 1 + (fa >> 8)) >> 8) << 24) | (start & 0x00ffffff);
+        }
+    }
 
     start_a = ((start >> 24) & 0xff) * (pos ^ 0xff);
     end_a = ((end >> 24) & 0xff) * pos;
@@ -755,6 +1125,11 @@ static ARGB blend_colors(ARGB start, ARGB end, REAL position)
         ((((start >> 16) & 0xff) * start_a + (((end >> 16) & 0xff) * end_a)) / final_a) << 16 |
         ((((start >> 8) & 0xff) * start_a + (((end >> 8) & 0xff) * end_a)) / final_a) << 8 |
         (((start & 0xff) * start_a + ((end & 0xff) * end_a)) / final_a);
+}
+
+static ARGB blend_colors(ARGB start, ARGB end, REAL position)
+{
+    return blend_colors_pos(start, end, gdip_round(position * 0xff));
 }
 
 static ARGB blend_line_gradient(GpLineGradient* brush, REAL position)
@@ -1105,13 +1480,11 @@ static void get_bitmap_sample_size(InterpolationMode interpolation, WrapMode wra
 static ARGB sample_bitmap_pixel(GDIPCONST GpRect *src_rect, LPBYTE bits, UINT width,
     UINT height, INT x, INT y, GDIPCONST GpImageAttributes *attributes)
 {
-    if (attributes->wrap == WrapModeClamp)
+    if ((UINT)x >= width || (UINT)y >= height)
     {
-        if (x < 0 || y < 0 || x >= width || y >= height)
+        if (attributes->wrap == WrapModeClamp)
             return attributes->outside_color;
-    }
-    else
-    {
+
         /* Tiling. Make sure co-ordinates are positive as it simplifies the math. */
         if (x < 0)
             x = width*2 + x % (INT)(width * 2);
@@ -1166,33 +1539,60 @@ static ARGB resample_bitmap_pixel(GDIPCONST GpRect *src_rect, LPBYTE bits, UINT 
         INT leftx, rightx, topy, bottomy;
         ARGB topleft, topright, bottomleft, bottomright;
         ARGB top, bottom;
-        float x_offset;
+        INT x_pos, y_pos;
 
         leftxf = floorf(point->X);
         leftx = (INT)leftxf;
-        rightx = (INT)ceilf(point->X);
+        rightx = (point->X == leftxf) ? leftx : leftx + 1;
         topyf = floorf(point->Y);
         topy = (INT)topyf;
-        bottomy = (INT)ceilf(point->Y);
+        bottomy = (point->Y == topyf) ? topy : topy + 1;
 
         if (leftx == rightx && topy == bottomy)
             return sample_bitmap_pixel(src_rect, bits, width, height,
                 leftx, topy, attributes);
 
-        topleft = sample_bitmap_pixel(src_rect, bits, width, height,
-            leftx, topy, attributes);
-        topright = sample_bitmap_pixel(src_rect, bits, width, height,
-            rightx, topy, attributes);
-        bottomleft = sample_bitmap_pixel(src_rect, bits, width, height,
-            leftx, bottomy, attributes);
-        bottomright = sample_bitmap_pixel(src_rect, bits, width, height,
-            rightx, bottomy, attributes);
+        x_pos = gdip_round((point->X - leftxf) * 0xff);
+        y_pos = gdip_round((point->Y - topyf) * 0xff);
 
-        x_offset = point->X - leftxf;
-        top = blend_colors(topleft, topright, x_offset);
-        bottom = blend_colors(bottomleft, bottomright, x_offset);
+        if ((UINT)leftx < width && (UINT)rightx < width &&
+            (UINT)topy < height && (UINT)bottomy < height &&
+            leftx >= src_rect->X && rightx < src_rect->X + src_rect->Width &&
+            topy >= src_rect->Y && bottomy < src_rect->Y + src_rect->Height)
+        {
+            const DWORD *row0 = (const DWORD *)bits + (leftx - src_rect->X) + (topy - src_rect->Y) * src_rect->Width;
+            const DWORD *row1 = row0 + (bottomy - topy) * src_rect->Width;
+            INT dx = rightx - leftx;
 
-        return blend_colors(top, bottom, point->Y - topyf);
+            topleft = row0[0];
+            topright = row0[dx];
+            bottomleft = row1[0];
+            bottomright = row1[dx];
+        }
+        else
+        {
+            topleft = sample_bitmap_pixel(src_rect, bits, width, height,
+                leftx, topy, attributes);
+            topright = sample_bitmap_pixel(src_rect, bits, width, height,
+                rightx, topy, attributes);
+            bottomleft = sample_bitmap_pixel(src_rect, bits, width, height,
+                leftx, bottomy, attributes);
+            bottomright = sample_bitmap_pixel(src_rect, bits, width, height,
+                rightx, bottomy, attributes);
+        }
+
+        if (topleft == topright && topleft == bottomleft && topleft == bottomright)
+            return (topleft & 0xff000000) ? topleft : 0;
+
+        if (y_pos == 0)
+            return blend_colors_pos(topleft, topright, x_pos);
+        if (y_pos == 0xff)
+            return blend_colors_pos(bottomleft, bottomright, x_pos);
+
+        top = blend_colors_pos(topleft, topright, x_pos);
+        bottom = blend_colors_pos(bottomleft, bottomright, x_pos);
+
+        return blend_colors_pos(top, bottom, y_pos);
     }
     case InterpolationModeNearestNeighbor:
     {
@@ -1416,18 +1816,56 @@ static GpStatus brush_fill_pixels(GpGraphics *graphics, GpBrush *brush,
                 stat = GdipTransformMatrixPoints(&world_to_gradient, draw_points, 3);
         }
 
-        if (stat == Ok)
+        if (stat == Ok && fill_area->Width > 0 && fill_area->Height > 0)
         {
             REAL x_delta = draw_points[1].X - draw_points[0].X;
             REAL y_delta = draw_points[2].X - draw_points[0].X;
 
-            for (y=0; y<fill_area->Height; y++)
+            if (x_delta == 0.0f)
             {
-                for (x=0; x<fill_area->Width; x++)
+                if (y_delta == 0.0f)
                 {
-                    REAL pos = draw_points[0].X + x * x_delta + y * y_delta;
+                    ARGB color = blend_line_gradient(fill, draw_points[0].X);
+                    for (y = 0; y < fill_area->Height; y++)
+                    {
+                        DWORD *row = argb_pixels + (size_t)y * cdwStride;
+                        for (x = 0; x < fill_area->Width; x++)
+                            row[x] = color;
+                    }
+                }
+                else
+                {
+                    for (y = 0; y < fill_area->Height; y++)
+                    {
+                        ARGB color = blend_line_gradient(fill, draw_points[0].X + y * y_delta);
+                        DWORD *row = argb_pixels + (size_t)y * cdwStride;
+                        for (x = 0; x < fill_area->Width; x++)
+                            row[x] = color;
+                    }
+                }
+            }
+            else if (y_delta == 0.0f)
+            {
+                size_t row_bytes = (size_t)fill_area->Width * sizeof(DWORD);
 
-                    argb_pixels[x + y*cdwStride] = blend_line_gradient(fill, pos);
+                for (x = 0; x < fill_area->Width; x++)
+                    argb_pixels[x] = blend_line_gradient(fill, draw_points[0].X + x * x_delta);
+
+                for (y = 1; y < fill_area->Height; y++)
+                    memcpy(argb_pixels + (size_t)y * cdwStride, argb_pixels, row_bytes);
+            }
+            else
+            {
+                for (y = 0; y < fill_area->Height; y++)
+                {
+                    REAL y_off = y * y_delta;
+                    DWORD *row = argb_pixels + (size_t)y * cdwStride;
+
+                    for (x = 0; x < fill_area->Width; x++)
+                    {
+                        REAL pos = (draw_points[0].X + x * x_delta) + y_off;
+                        row[x] = blend_line_gradient(fill, pos);
+                    }
                 }
             }
         }
@@ -4547,30 +4985,18 @@ end:
 static void bitmap_scanline_span_fill(GpBitmap *dst_bitmap, const DWORD *src_row, int row_x,
     int start_x, int end_x, int y, CompositingMode comp_mode)
 {
-    int x;
+    if (!dst_bitmap || y < 0 || y >= dst_bitmap->height)
+        return;
 
-    for (x = start_x; x < end_x; x++)
-    {
-        ARGB dst_color, src_color;
+    if (start_x < 0)
+        start_x = 0;
+    if (end_x > dst_bitmap->width)
+        end_x = dst_bitmap->width;
+    if (start_x >= end_x)
+        return;
 
-        src_color = src_row[x - row_x];
-
-        if (comp_mode == CompositingModeSourceCopy)
-        {
-            if (!(src_color & 0xff000000))
-                GdipBitmapSetPixel(dst_bitmap, x, y, 0);
-            else
-                GdipBitmapSetPixel(dst_bitmap, x, y, src_color);
-        }
-        else
-        {
-            if (!(src_color & 0xff000000))
-                continue;
-
-            GdipBitmapGetPixel(dst_bitmap, x, y, &dst_color);
-            GdipBitmapSetPixel(dst_bitmap, x, y, color_over(dst_color, src_color));
-        }
-    }
+    blend_bmp_scanline(dst_bitmap, src_row + (start_x - row_x), start_x, y,
+        end_x - start_x, comp_mode, FALSE);
 }
 
 static GpStatus SOFTWARE_GdipFillPath(GpGraphics *graphics, GpBrush *brush, GpPath *path)

@@ -2499,8 +2499,11 @@ static HRESULT _SHOpenProfilesKey(PHKEY pKey)
     LONG lRet;
     DWORD disp;
 
-    lRet = RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", 0, NULL, 0,
-     KEY_ALL_ACCESS, NULL, pKey, &disp);
+    lRet = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList",
+                         0, KEY_READ, pKey);
+    if (lRet != ERROR_SUCCESS)
+        lRet = RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", 0, NULL, 0,
+         KEY_ALL_ACCESS, NULL, pKey, &disp);
     return HRESULT_FROM_WIN32(lRet);
 }
 
@@ -2536,6 +2539,20 @@ static HRESULT _SHGetProfilesValue(HKEY profilesKey, LPCWSTR szValueName,
         lRet = RegSetValueExW(profilesKey, szValueName, 0, REG_EXPAND_SZ,
                               (LPBYTE)szValue,
                               (lstrlenW(szValue) + 1) * sizeof(WCHAR));
+        if (lRet == ERROR_ACCESS_DENIED)
+        {
+            HKEY writeKey;
+            DWORD disp;
+            lRet = RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList",
+                                   0, NULL, 0, KEY_SET_VALUE, NULL, &writeKey, &disp);
+            if (!lRet)
+            {
+                lRet = RegSetValueExW(writeKey, szValueName, 0, REG_EXPAND_SZ,
+                                      (LPBYTE)szValue,
+                                      (lstrlenW(szValue) + 1) * sizeof(WCHAR));
+                RegCloseKey(writeKey);
+            }
+        }
         if (lRet)
             hr = HRESULT_FROM_WIN32(lRet);
         else
@@ -2543,6 +2560,36 @@ static HRESULT _SHGetProfilesValue(HKEY profilesKey, LPCWSTR szValueName,
     }
     TRACE("returning 0x%08lx (output value is %s)\n", hr, debugstr_w(szValue));
     return hr;
+}
+
+static INIT_ONCE proc_username_once = INIT_ONCE_STATIC_INIT;
+static DWORD_PTR cached_proc_sid[SECURITY_MAX_SID_SIZE / sizeof(DWORD_PTR) + 1];
+static WCHAR cached_proc_username[MAX_PATH];
+static BOOL cached_proc_username_valid;
+
+static BOOL CALLBACK init_proc_username_cache(INIT_ONCE *once, void *param, void **ctx)
+{
+    DWORD_PTR sid_data[(sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE) / sizeof(DWORD_PTR)];
+    TOKEN_USER *token_user = (TOKEN_USER *)sid_data;
+    DWORD size = sizeof(sid_data), sid_len;
+    WCHAR domain[MAX_PATH];
+    DWORD user_len = MAX_PATH, domain_len = MAX_PATH;
+    SID_NAME_USE name_use;
+
+    if (!GetTokenInformation(GetCurrentProcessToken(), TokenUser, token_user, size, &size))
+        return TRUE;
+
+    sid_len = GetLengthSid(token_user->User.Sid);
+    if (sid_len > sizeof(cached_proc_sid))
+        return TRUE;
+
+    if (!LookupAccountSidW(NULL, token_user->User.Sid, cached_proc_username,
+                           &user_len, domain, &domain_len, &name_use))
+        return TRUE;
+
+    memcpy(cached_proc_sid, token_user->User.Sid, sid_len);
+    cached_proc_username_valid = TRUE;
+    return TRUE;
 }
 
 /* Attempts to expand environment variables from szSrc into szDest, which is
@@ -2641,12 +2688,25 @@ static HRESULT _SHExpandEnvironmentStrings(LPCWSTR szSrc, LPWSTR szDest)
         }
         else if (!wcsnicmp(szTemp, L"%USERPROFILE%", lstrlenW(L"%USERPROFILE%")))
         {
+            DWORD_PTR sid_data[(sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE) / sizeof(DWORD_PTR)];
+            TOKEN_USER *token_user = (TOKEN_USER *)sid_data;
+            DWORD size = sizeof(sid_data);
             WCHAR userName[MAX_PATH];
             DWORD userLen = MAX_PATH;
 
             lstrcpyW(szDest, szProfilesPrefix);
-            GetUserNameW(userName, &userLen);
-            PathAppendW(szDest, userName);
+            InitOnceExecuteOnce(&proc_username_once, init_proc_username_cache, NULL, NULL);
+            if (cached_proc_username_valid &&
+                GetTokenInformation(GetCurrentThreadEffectiveToken(), TokenUser, token_user, size, &size) &&
+                EqualSid(token_user->User.Sid, (PSID)cached_proc_sid))
+            {
+                PathAppendW(szDest, cached_proc_username);
+            }
+            else
+            {
+                GetUserNameW(userName, &userLen);
+                PathAppendW(szDest, userName);
+            }
             PathAppendW(szDest, szTemp + lstrlenW(L"%USERPROFILE%"));
         }
         else if (!wcsnicmp(szTemp, L"%SystemDrive%", lstrlenW(L"%SystemDrive%")))

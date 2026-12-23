@@ -156,6 +156,7 @@ static BOOL is_valid_classid(HSTRING classid)
 
 static SRWLOCK reg_factories_lock = SRWLOCK_INIT;
 static struct list reg_factories = LIST_INIT(reg_factories);
+static struct combase_hash reg_factories_hash;
 static struct list reg_factory_cookies = LIST_INIT(reg_factory_cookies);
 
 struct reg_factory_cookie
@@ -167,25 +168,72 @@ struct reg_factory_cookie
 struct reg_factory_entry
 {
     struct list global_entry;
+    struct list hash_entry;
     struct list cookie_entry;
     HSTRING classid;
+    DWORD classid_hash;
     PFNGETACTIVATIONFACTORY callback;
 };
+
+static void reg_factories_hash_grow(void)
+{
+    size_t new_count = reg_factories_hash.bucket_count ? reg_factories_hash.bucket_count * 2 : 32;
+    struct list *new_buckets;
+    struct reg_factory_entry *entry;
+    size_t i;
+
+    new_buckets = malloc(new_count * sizeof(*new_buckets));
+    if (!new_buckets) return;
+    for (i = 0; i < new_count; i++)
+        list_init(&new_buckets[i]);
+
+    reg_factories_hash.count = 0;
+    LIST_FOR_EACH_ENTRY(entry, &reg_factories, struct reg_factory_entry, global_entry)
+    {
+        if (entry->hash_entry.next != &entry->hash_entry)
+            list_remove(&entry->hash_entry);
+        list_add_head(&new_buckets[entry->classid_hash & (new_count - 1)], &entry->hash_entry);
+        reg_factories_hash.count++;
+    }
+
+    free(reg_factories_hash.buckets);
+    reg_factories_hash.buckets = new_buckets;
+    reg_factories_hash.bucket_count = new_count;
+}
+
+static struct reg_factory_entry *find_registered_factory_locked(const WCHAR *classid, DWORD hash)
+{
+    struct reg_factory_entry *entry;
+
+    if (reg_factories_hash.buckets)
+    {
+        struct list *bucket = &reg_factories_hash.buckets[hash & (reg_factories_hash.bucket_count - 1)];
+        LIST_FOR_EACH_ENTRY(entry, bucket, struct reg_factory_entry, hash_entry)
+        {
+            if (entry->classid_hash == hash && !wcscmp(WindowsGetStringRawBuffer(entry->classid, NULL), classid))
+                return entry;
+        }
+    }
+    else
+    {
+        LIST_FOR_EACH_ENTRY(entry, &reg_factories, struct reg_factory_entry, global_entry)
+        {
+            if (entry->classid_hash == hash && !wcscmp(WindowsGetStringRawBuffer(entry->classid, NULL), classid))
+                return entry;
+        }
+    }
+    return NULL;
+}
 
 static PFNGETACTIVATIONFACTORY find_registered_factory(const WCHAR *classid)
 {
     struct reg_factory_entry *entry;
     PFNGETACTIVATIONFACTORY callback = NULL;
+    DWORD hash = combase_hash_wstr(classid);
 
     AcquireSRWLockShared(&reg_factories_lock);
-    LIST_FOR_EACH_ENTRY(entry, &reg_factories, struct reg_factory_entry, global_entry)
-    {
-        if (!wcscmp(WindowsGetStringRawBuffer(entry->classid, NULL), classid))
-        {
-            callback = entry->callback;
-            break;
-        }
-    }
+    entry = find_registered_factory_locked(classid, hash);
+    if (entry) callback = entry->callback;
     ReleaseSRWLockShared(&reg_factories_lock);
     return callback;
 }
@@ -1213,6 +1261,8 @@ HRESULT WINAPI RoRegisterActivationFactories(HSTRING *classes, PFNGETACTIVATIONF
             free(entry);
             goto fail;
         }
+        entry->classid_hash = combase_hash_wstr(WindowsGetStringRawBuffer(entry->classid, NULL));
+        list_init(&entry->hash_entry);
         entry->callback = callbacks[i];
         list_add_tail(&cookie_obj->entries, &entry->cookie_entry);
     }
@@ -1220,21 +1270,27 @@ HRESULT WINAPI RoRegisterActivationFactories(HSTRING *classes, PFNGETACTIVATIONF
     AcquireSRWLockExclusive(&reg_factories_lock);
     LIST_FOR_EACH_ENTRY(entry, &cookie_obj->entries, struct reg_factory_entry, cookie_entry)
     {
-        struct reg_factory_entry *existing;
         const WCHAR *cid = WindowsGetStringRawBuffer(entry->classid, NULL);
 
-        LIST_FOR_EACH_ENTRY(existing, &reg_factories, struct reg_factory_entry, global_entry)
+        if (find_registered_factory_locked(cid, entry->classid_hash))
         {
-            if (!wcscmp(WindowsGetStringRawBuffer(existing->classid, NULL), cid))
-            {
-                ReleaseSRWLockExclusive(&reg_factories_lock);
-                hr = CO_E_OBJISREG;
-                goto fail;
-            }
+            ReleaseSRWLockExclusive(&reg_factories_lock);
+            hr = CO_E_OBJISREG;
+            goto fail;
         }
     }
     LIST_FOR_EACH_ENTRY(entry, &cookie_obj->entries, struct reg_factory_entry, cookie_entry)
+    {
         list_add_tail(&reg_factories, &entry->global_entry);
+        if (!reg_factories_hash.buckets || (reg_factories_hash.count + 1) * 4 >= reg_factories_hash.bucket_count * 3)
+            reg_factories_hash_grow();
+        if (reg_factories_hash.buckets && entry->hash_entry.next == &entry->hash_entry)
+        {
+            list_add_head(&reg_factories_hash.buckets[entry->classid_hash & (reg_factories_hash.bucket_count - 1)],
+                          &entry->hash_entry);
+            reg_factories_hash.count++;
+        }
+    }
     list_add_tail(&reg_factory_cookies, &cookie_obj->global_cookie_entry);
     ReleaseSRWLockExclusive(&reg_factories_lock);
 
@@ -1273,7 +1329,14 @@ void WINAPI RoRevokeActivationFactories(RO_REGISTRATION_COOKIE cookie)
             list_remove(&cur->global_cookie_entry);
             cookie_obj = cur;
             LIST_FOR_EACH_ENTRY(entry, &cookie_obj->entries, struct reg_factory_entry, cookie_entry)
+            {
                 list_remove(&entry->global_entry);
+                if (entry->hash_entry.next != &entry->hash_entry)
+                {
+                    list_remove(&entry->hash_entry);
+                    reg_factories_hash.count--;
+                }
+            }
             break;
         }
     }

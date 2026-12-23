@@ -2249,6 +2249,47 @@ static BOOL d2d_geometry_apply_intersections(struct d2d_geometry *geometry,
     return TRUE;
 }
 
+static BOOL d2d_rect_check_overlap_inclusive(const D2D_RECT_F *p, const D2D_RECT_F *q)
+{
+    return !(p->right < q->left || q->right < p->left || p->bottom < q->top || q->bottom < p->top);
+}
+
+static void d2d_segment_get_padded_aabb(const struct d2d_figure *figure, size_t vertex_idx,
+        size_t control_idx, D2D_RECT_F *bounds)
+{
+    const D2D1_POINT_2F *p0 = &figure->vertices[vertex_idx];
+    const D2D1_POINT_2F *p1, *p2;
+    float min_x, max_x, min_y, max_y, pad_x, pad_y;
+    size_t next;
+
+    next = vertex_idx + 1;
+    if (next == figure->vertex_count)
+        next = 0;
+    p1 = &figure->vertices[next];
+
+    min_x = min(p0->x, p1->x);
+    max_x = max(p0->x, p1->x);
+    min_y = min(p0->y, p1->y);
+    max_y = max(p0->y, p1->y);
+
+    if (d2d_vertex_type_is_bezier(figure->vertex_types[vertex_idx]))
+    {
+        p2 = &figure->bezier_controls[control_idx];
+        if (p2->x < min_x) min_x = p2->x;
+        if (p2->x > max_x) max_x = p2->x;
+        if (p2->y < min_y) min_y = p2->y;
+        if (p2->y > max_y) max_y = p2->y;
+    }
+
+    pad_x = max(fabsf(min_x), fabsf(max_x)) * 1e-5f + 1e-12f;
+    pad_y = max(fabsf(min_y), fabsf(max_y)) * 1e-5f + 1e-12f;
+
+    bounds->left = min_x - pad_x;
+    bounds->top = min_y - pad_y;
+    bounds->right = max_x + pad_x;
+    bounds->bottom = max_y + pad_y;
+}
+
 /* Intersect the geometry's segments with themselves. This uses the
  * straightforward approach of testing everything against everything, but
  * there certainly exist more scalable algorithms for this. */
@@ -2258,11 +2299,51 @@ static BOOL d2d_geometry_intersect_self(struct d2d_geometry *geometry)
     const struct d2d_figure *figure_p, *figure_q;
     struct d2d_segment_idx idx_p, idx_q;
     enum d2d_vertex_type type_p, type_q;
+    D2D_RECT_F *seg_bounds = NULL;
+    size_t *figure_offsets = NULL;
+    size_t total_vertices = 0, f, v, ctrl;
     BOOL ret = FALSE;
     size_t max_q;
 
     if (!geometry->u.path.figure_count)
         return TRUE;
+
+    for (f = 0; f < geometry->u.path.figure_count; ++f)
+        total_vertices += geometry->u.path.figures[f].vertex_count;
+
+    if (total_vertices)
+    {
+        figure_offsets = malloc(geometry->u.path.figure_count * sizeof(*figure_offsets));
+        seg_bounds = malloc(total_vertices * sizeof(*seg_bounds));
+        if (figure_offsets && seg_bounds)
+        {
+            size_t off = 0;
+            for (f = 0; f < geometry->u.path.figure_count; ++f)
+            {
+                const struct d2d_figure *fig = &geometry->u.path.figures[f];
+                figure_offsets[f] = off;
+                ctrl = 0;
+                for (v = 0; v < fig->vertex_count; ++v)
+                {
+                    enum d2d_vertex_type vt = fig->vertex_types[v];
+                    if (vt != D2D_VERTEX_TYPE_END)
+                    {
+                        d2d_segment_get_padded_aabb(fig, v, ctrl, &seg_bounds[off + v]);
+                        if (d2d_vertex_type_is_bezier(vt))
+                            ++ctrl;
+                    }
+                }
+                off += fig->vertex_count;
+            }
+        }
+        else
+        {
+            free(seg_bounds);
+            free(figure_offsets);
+            seg_bounds = NULL;
+            figure_offsets = NULL;
+        }
+    }
 
     for (idx_p.figure_idx = 0; idx_p.figure_idx < geometry->u.path.figure_count; ++idx_p.figure_idx)
     {
@@ -2270,15 +2351,29 @@ static BOOL d2d_geometry_intersect_self(struct d2d_geometry *geometry)
         idx_p.control_idx = 0;
         for (idx_p.vertex_idx = 0; idx_p.vertex_idx < figure_p->vertex_count; ++idx_p.vertex_idx)
         {
+            D2D_RECT_F p_bounds_local;
+            const D2D_RECT_F *p_bounds;
+
             if ((type_p = figure_p->vertex_types[idx_p.vertex_idx]) == D2D_VERTEX_TYPE_END)
                 continue;
 
+            if (seg_bounds)
+                p_bounds = &seg_bounds[figure_offsets[idx_p.figure_idx] + idx_p.vertex_idx];
+            else
+            {
+                d2d_segment_get_padded_aabb(figure_p, idx_p.vertex_idx, idx_p.control_idx, &p_bounds_local);
+                p_bounds = &p_bounds_local;
+            }
+
             for (idx_q.figure_idx = 0; idx_q.figure_idx <= idx_p.figure_idx; ++idx_q.figure_idx)
             {
+                const D2D_RECT_F *q_fig_bounds;
+
                 figure_q = &geometry->u.path.figures[idx_q.figure_idx];
                 if (idx_q.figure_idx != idx_p.figure_idx)
                 {
-                    if (!d2d_rect_check_overlap(&figure_p->bounds, &figure_q->bounds))
+                    if (!d2d_rect_check_overlap(&figure_p->bounds, &figure_q->bounds)
+                            || !d2d_rect_check_overlap_inclusive(p_bounds, &figure_q->bounds))
                         continue;
                     if ((max_q = figure_q->vertex_count)
                             && figure_q->vertex_types[max_q - 1] == D2D_VERTEX_TYPE_END)
@@ -2289,10 +2384,29 @@ static BOOL d2d_geometry_intersect_self(struct d2d_geometry *geometry)
                     max_q = idx_p.vertex_idx;
                 }
 
+                q_fig_bounds = seg_bounds ? &seg_bounds[figure_offsets[idx_q.figure_idx]] : NULL;
                 idx_q.control_idx = 0;
                 for (idx_q.vertex_idx = 0; idx_q.vertex_idx < max_q; ++idx_q.vertex_idx)
                 {
+                    D2D_RECT_F q_bounds_local;
+                    const D2D_RECT_F *q_bounds;
+
                     type_q = figure_q->vertex_types[idx_q.vertex_idx];
+                    if (q_fig_bounds)
+                        q_bounds = &q_fig_bounds[idx_q.vertex_idx];
+                    else
+                    {
+                        d2d_segment_get_padded_aabb(figure_q, idx_q.vertex_idx, idx_q.control_idx, &q_bounds_local);
+                        q_bounds = &q_bounds_local;
+                    }
+
+                    if (!d2d_rect_check_overlap_inclusive(p_bounds, q_bounds))
+                    {
+                        if (d2d_vertex_type_is_bezier(type_q))
+                            ++idx_q.control_idx;
+                        continue;
+                    }
+
                     if (d2d_vertex_type_is_bezier(type_q))
                     {
                         if (d2d_vertex_type_is_bezier(type_p))
@@ -2333,6 +2447,8 @@ static BOOL d2d_geometry_intersect_self(struct d2d_geometry *geometry)
     ret = d2d_geometry_apply_intersections(geometry, &intersections);
 
 done:
+    free(seg_bounds);
+    free(figure_offsets);
     free(intersections.intersections);
     return ret;
 }
@@ -2374,15 +2490,16 @@ static HRESULT d2d_path_geometry_triangulate(struct d2d_geometry *geometry)
 
     /* Sort vertices, eliminate duplicates. */
     qsort(vertices, vertex_count, sizeof(*vertices), d2d_cdt_compare_vertices);
-    for (i = 1; i < vertex_count; ++i)
+    for (i = 1, j = 1; i < vertex_count; ++i)
     {
-        if (!memcmp(&vertices[i - 1], &vertices[i], sizeof(*vertices)))
+        if (memcmp(&vertices[j - 1], &vertices[i], sizeof(*vertices)))
         {
-            --vertex_count;
-            memmove(&vertices[i], &vertices[i + 1], (vertex_count - i) * sizeof(*vertices));
-            --i;
+            if (j != i)
+                vertices[j] = vertices[i];
+            ++j;
         }
     }
+    vertex_count = j;
 
     if (vertex_count < 3)
     {
@@ -3037,14 +3154,43 @@ static BOOL d2d_geometry_get_next_bezier_segment_idx(struct d2d_geometry *geomet
     return d2d_geometry_get_bezier_segment_idx(geometry, idx, TRUE);
 }
 
+static void d2d_geometry_get_bezier_control_bounds(const struct d2d_geometry *geometry,
+        const struct d2d_segment_idx *idx, D2D_RECT_F *bounds)
+{
+    const struct d2d_figure *figure = &geometry->u.path.figures[idx->figure_idx];
+    const D2D1_POINT_2F *p0 = &figure->vertices[idx->vertex_idx];
+    const D2D1_POINT_2F *p1 = &figure->bezier_controls[idx->control_idx];
+    const D2D1_POINT_2F *p2 = &figure->vertices[idx->vertex_idx + 1];
+    float min_x, max_x, min_y, max_y, pad_x, pad_y;
+
+    min_x = min(p0->x, min(p1->x, p2->x));
+    max_x = max(p0->x, max(p1->x, p2->x));
+    min_y = min(p0->y, min(p1->y, p2->y));
+    max_y = max(p0->y, max(p1->y, p2->y));
+
+    pad_x = max(fabsf(min_x), fabsf(max_x)) * 1e-5f + 1e-12f;
+    pad_y = max(fabsf(min_y), fabsf(max_y)) * 1e-5f + 1e-12f;
+
+    bounds->left = min_x - pad_x;
+    bounds->top = min_y - pad_y;
+    bounds->right = max_x + pad_x;
+    bounds->bottom = max_y + pad_y;
+}
+
 static BOOL d2d_geometry_check_bezier_overlap(struct d2d_geometry *geometry,
         const struct d2d_segment_idx *idx_p, const struct d2d_segment_idx *idx_q)
 {
     const D2D1_POINT_2F *a[3], *b[3], *p[2], *q;
+    D2D_RECT_F a_bounds, b_bounds;
     const struct d2d_figure *figure;
     D2D1_POINT_2F v_q[3], v_p, v_qp;
     unsigned int i, j, score;
     float det, t;
+
+    d2d_geometry_get_bezier_control_bounds(geometry, idx_p, &a_bounds);
+    d2d_geometry_get_bezier_control_bounds(geometry, idx_q, &b_bounds);
+    if (!d2d_rect_check_overlap_inclusive(&a_bounds, &b_bounds))
+        return FALSE;
 
     figure = &geometry->u.path.figures[idx_p->figure_idx];
     a[0] = &figure->vertices[idx_p->vertex_idx];
@@ -3158,6 +3304,7 @@ static BOOL d2d_geometry_split_bezier(struct d2d_geometry *geometry, const struc
 static HRESULT d2d_geometry_resolve_beziers(struct d2d_geometry *geometry)
 {
     struct d2d_segment_idx idx_p, idx_q;
+    D2D_RECT_F p_bounds, q_bounds;
     struct d2d_curve_vertex *b;
     const D2D1_POINT_2F *p[3];
     struct d2d_figure *figure;
@@ -3169,25 +3316,31 @@ static HRESULT d2d_geometry_resolve_beziers(struct d2d_geometry *geometry)
     /* Split overlapping bezier control triangles. */
     while (d2d_geometry_get_next_bezier_segment_idx(geometry, &idx_p))
     {
+        d2d_geometry_get_bezier_control_bounds(geometry, &idx_p, &p_bounds);
         d2d_geometry_get_first_bezier_segment_idx(geometry, &idx_q);
         while (idx_q.figure_idx < idx_p.figure_idx || idx_q.vertex_idx < idx_p.vertex_idx)
         {
-            while (d2d_geometry_check_bezier_overlap(geometry, &idx_p, &idx_q))
+            d2d_geometry_get_bezier_control_bounds(geometry, &idx_q, &q_bounds);
+            if (d2d_rect_check_overlap_inclusive(&p_bounds, &q_bounds))
             {
-                if (fabsf(d2d_geometry_bezier_ccw(geometry, &idx_q)) > fabsf(d2d_geometry_bezier_ccw(geometry, &idx_p)))
+                while (d2d_geometry_check_bezier_overlap(geometry, &idx_p, &idx_q))
                 {
-                    if (!d2d_geometry_split_bezier(geometry, &idx_q))
-                        return E_OUTOFMEMORY;
-                    if (idx_p.figure_idx == idx_q.figure_idx)
+                    if (fabsf(d2d_geometry_bezier_ccw(geometry, &idx_q)) > fabsf(d2d_geometry_bezier_ccw(geometry, &idx_p)))
                     {
-                        ++idx_p.vertex_idx;
-                        ++idx_p.control_idx;
+                        if (!d2d_geometry_split_bezier(geometry, &idx_q))
+                            return E_OUTOFMEMORY;
+                        if (idx_p.figure_idx == idx_q.figure_idx)
+                        {
+                            ++idx_p.vertex_idx;
+                            ++idx_p.control_idx;
+                        }
                     }
-                }
-                else
-                {
-                    if (!d2d_geometry_split_bezier(geometry, &idx_p))
-                        return E_OUTOFMEMORY;
+                    else
+                    {
+                        if (!d2d_geometry_split_bezier(geometry, &idx_p))
+                            return E_OUTOFMEMORY;
+                        d2d_geometry_get_bezier_control_bounds(geometry, &idx_p, &p_bounds);
+                    }
                 }
             }
             d2d_geometry_get_next_bezier_segment_idx(geometry, &idx_q);

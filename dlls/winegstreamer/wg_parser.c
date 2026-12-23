@@ -125,6 +125,7 @@ struct wg_parser_stream
     pthread_cond_t event_cond, event_empty_cond;
     GstBuffer *buffer;
     GstMapInfo map_info;
+    unsigned int buffer_copying;
 
     bool flushing, eos, enabled, has_tags, has_buffer, no_more_pads, fix_align, get_buffer_called;
 
@@ -302,9 +303,9 @@ static NTSTATUS wg_parser_stream_disable(void *args)
         gst_caps_unref(stream->desired_caps);
         stream->desired_caps = NULL;
     }
-    pthread_mutex_unlock(&parser->mutex);
     pthread_cond_signal(&stream->event_cond);
-    pthread_cond_signal(&stream->event_empty_cond);
+    pthread_cond_broadcast(&stream->event_empty_cond);
+    pthread_mutex_unlock(&parser->mutex);
     return S_OK;
 }
 
@@ -402,6 +403,7 @@ static NTSTATUS wg_parser_stream_copy_buffer(void *args)
     struct wg_parser *parser = stream->parser;
     uint32_t offset = params->offset;
     uint32_t size = params->size;
+    const uint8_t *src;
 
     pthread_mutex_lock(&parser->mutex);
 
@@ -413,9 +415,18 @@ static NTSTATUS wg_parser_stream_copy_buffer(void *args)
 
     assert(offset < stream->map_info.size);
     assert(offset + size <= stream->map_info.size);
-    memcpy(params->data, stream->map_info.data + offset, size);
+    src = stream->map_info.data + offset;
+    stream->buffer_copying++;
 
     pthread_mutex_unlock(&parser->mutex);
+
+    memcpy(params->data, src, size);
+
+    pthread_mutex_lock(&parser->mutex);
+    if (!--stream->buffer_copying)
+        pthread_cond_broadcast(&stream->event_empty_cond);
+    pthread_mutex_unlock(&parser->mutex);
+
     return S_OK;
 }
 
@@ -423,20 +434,30 @@ static NTSTATUS wg_parser_stream_release_buffer(void *args)
 {
     struct wg_parser_stream *stream = get_stream(*(wg_parser_stream_t *)args);
     struct wg_parser *parser = stream->parser;
+    GstBuffer *buffer;
+    GstMapInfo map_info;
 
     pthread_mutex_lock(&parser->mutex);
 
-    if (stream->buffer)
+    while (stream->buffer_copying)
+        pthread_cond_wait(&stream->event_empty_cond, &parser->mutex);
+
+    if ((buffer = stream->buffer))
     {
-        gst_buffer_unmap(stream->buffer, &stream->map_info);
-        gst_buffer_unref(stream->buffer);
+        map_info = stream->map_info;
         stream->buffer = NULL;
     }
 
     stream->get_buffer_called = false;
 
+    pthread_cond_broadcast(&stream->event_empty_cond);
     pthread_mutex_unlock(&parser->mutex);
-    pthread_cond_signal(&stream->event_empty_cond);
+
+    if (buffer)
+    {
+        gst_buffer_unmap(buffer, &map_info);
+        gst_buffer_unref(buffer);
+    }
 
     return S_OK;
 }
@@ -752,22 +773,35 @@ static gboolean sink_event_cb(GstPad *pad, GstObject *parent, GstEvent *event)
             break;
 
         case GST_EVENT_FLUSH_START:
+        {
+            GstBuffer *buffer;
+            GstMapInfo map_info;
+
             pthread_mutex_lock(&parser->mutex);
 
             stream->flushing = true;
-            pthread_cond_signal(&stream->event_empty_cond);
+            pthread_cond_broadcast(&stream->event_empty_cond);
 
-            if (stream->buffer)
+            while (stream->buffer_copying)
+                pthread_cond_wait(&stream->event_empty_cond, &parser->mutex);
+
+            if ((buffer = stream->buffer))
             {
-                gst_buffer_unmap(stream->buffer, &stream->map_info);
-                gst_buffer_unref(stream->buffer);
+                map_info = stream->map_info;
                 stream->buffer = NULL;
             }
 
             stream->get_buffer_called = false;
 
             pthread_mutex_unlock(&parser->mutex);
+
+            if (buffer)
+            {
+                gst_buffer_unmap(buffer, &map_info);
+                gst_buffer_unref(buffer);
+            }
             break;
+        }
 
         case GST_EVENT_FLUSH_STOP:
         {
@@ -2166,7 +2200,8 @@ static NTSTATUS wg_parser_disconnect(void *args)
     {
         parser->streams[i]->flushing = true;
         parser->streams[i]->eos = true;
-        pthread_cond_signal(&parser->streams[i]->event_empty_cond);
+        parser->streams[i]->get_buffer_called = false;
+        pthread_cond_broadcast(&parser->streams[i]->event_empty_cond);
         pthread_cond_signal(&parser->streams[i]->event_cond);
     }
     pthread_mutex_unlock(&parser->mutex);
@@ -2177,6 +2212,11 @@ static NTSTATUS wg_parser_disconnect(void *args)
 
     pthread_mutex_lock(&parser->mutex);
     parser->sink_connected = false;
+    for (i = 0; i < parser->stream_count; ++i)
+    {
+        while (parser->streams[i]->buffer_copying)
+            pthread_cond_wait(&parser->streams[i]->event_empty_cond, &parser->mutex);
+    }
     pthread_mutex_unlock(&parser->mutex);
     pthread_cond_signal(&parser->read_cond);
 

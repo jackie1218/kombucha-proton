@@ -18,6 +18,7 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
+#include <wctype.h>
 #include "private.h"
 #include "wine/debug.h"
 
@@ -169,8 +170,21 @@ oom:
     return E_OUTOFMEMORY;
 }
 
+struct pri_resmap_index
+{
+    UINT32 *item_buckets;
+    UINT32 item_bucket_cap;
+};
+
+struct pri_loaded_file_ext
+{
+    struct pri_loaded_file pub;
+    struct pri_resmap_index *map_indices;
+};
+
 void pri_loaded_file_free(struct pri_loaded_file *file)
 {
+    struct pri_loaded_file_ext *ext = (struct pri_loaded_file_ext *)file;
     UINT32 m, i, c;
     if (!file) return;
     for (m = 0; m < file->num_maps; m++)
@@ -186,11 +200,14 @@ void pri_loaded_file_free(struct pri_loaded_file *file)
             free(rm->items[i].candidates);
         }
         free(rm->items);
+        if (ext->map_indices)
+            free(ext->map_indices[m].item_buckets);
     }
+    free(ext->map_indices);
     free(file->maps);
     free(file->file_path);
     free(file->pri_dir);
-    free(file);
+    free(ext);
 }
 
 /* ==== Intermediate parsed section structs ==== */
@@ -734,22 +751,78 @@ static HRESULT attach_qset_qualifiers(const struct parsed_decn *decn, UINT16 qse
     return S_OK;
 }
 
-static HRESULT resmap_add_item_candidate(struct pri_resource_map *rm, const WCHAR *item_name,
-                                         struct pri_candidate *cand_in)
+static UINT32 resmap_hash_ci(const WCHAR *s)
 {
-    struct pri_named_resource *item = NULL;
+    UINT32 h = 2166136261u;
+    for (; *s; s++)
+    {
+        WCHAR c = *s;
+        if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
+        else if (c >= 0x80) c = towlower(c);
+        h ^= (UINT32)c;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static HRESULT resmap_rehash(struct pri_resource_map *rm, struct pri_resmap_index *idx, UINT32 new_cap)
+{
+    UINT32 *buckets = malloc(new_cap * sizeof(*buckets));
+    UINT32 mask = new_cap - 1;
     UINT32 i;
+
+    if (!buckets) return E_OUTOFMEMORY;
+    memset(buckets, 0xFF, new_cap * sizeof(*buckets));
 
     for (i = 0; i < rm->num_items; i++)
     {
-        if (!_wcsicmp(rm->items[i].name, item_name))
-        {
-            item = &rm->items[i];
-            break;
-        }
+        UINT32 slot = resmap_hash_ci(rm->items[i].name) & mask;
+        while (buckets[slot] != 0xFFFFFFFFu)
+            slot = (slot + 1) & mask;
+        buckets[slot] = i;
     }
+
+    free(idx->item_buckets);
+    idx->item_buckets = buckets;
+    idx->item_bucket_cap = new_cap;
+    return S_OK;
+}
+
+static struct pri_named_resource *resmap_find_item(struct pri_resource_map *rm,
+                                                   const struct pri_resmap_index *idx,
+                                                   const WCHAR *item_name)
+{
+    UINT32 mask, slot;
+
+    if (!idx || !idx->item_buckets || !idx->item_bucket_cap) return NULL;
+    mask = idx->item_bucket_cap - 1;
+    slot = resmap_hash_ci(item_name) & mask;
+    while (idx->item_buckets[slot] != 0xFFFFFFFFu)
+    {
+        UINT32 item_idx = idx->item_buckets[slot];
+        if (!_wcsicmp(rm->items[item_idx].name, item_name))
+            return &rm->items[item_idx];
+        slot = (slot + 1) & mask;
+    }
+    return NULL;
+}
+
+static HRESULT resmap_add_item_candidate(struct pri_resource_map *rm, struct pri_resmap_index *idx,
+                                         const WCHAR *item_name, struct pri_candidate *cand_in)
+{
+    struct pri_named_resource *item;
+
+    item = resmap_find_item(rm, idx, item_name);
     if (!item)
     {
+        UINT32 item_idx, mask, slot;
+
+        if (!idx->item_bucket_cap || (UINT64)(rm->num_items + 1) * 10 >= (UINT64)idx->item_bucket_cap * 7)
+        {
+            UINT32 ncap = idx->item_bucket_cap ? idx->item_bucket_cap * 2 : 64;
+            HRESULT hr = resmap_rehash(rm, idx, ncap);
+            if (FAILED(hr)) return hr;
+        }
         if (rm->num_items == rm->cap_items)
         {
             UINT32 ncap = rm->cap_items ? rm->cap_items * 2 : 16;
@@ -758,10 +831,17 @@ static HRESULT resmap_add_item_candidate(struct pri_resource_map *rm, const WCHA
             rm->items = narr;
             rm->cap_items = ncap;
         }
-        item = &rm->items[rm->num_items];
+        item_idx = rm->num_items;
+        item = &rm->items[item_idx];
         memset(item, 0, sizeof(*item));
         if (!(item->name = wcsdup(item_name))) return E_OUTOFMEMORY;
         rm->num_items++;
+
+        mask = idx->item_bucket_cap - 1;
+        slot = resmap_hash_ci(item->name) & mask;
+        while (idx->item_buckets[slot] != 0xFFFFFFFFu)
+            slot = (slot + 1) & mask;
+        idx->item_buckets[slot] = item_idx;
     }
 
     if (item->num_candidates == item->cap_candidates)
@@ -782,7 +862,8 @@ static HRESULT resmap_add_item_candidate(struct pri_resource_map *rm, const WCHA
 /* Parse [mrm_res_map2_] per verified #142 layout */
 static HRESULT parse_resmap_section(const struct raw_section *sections, UINT32 num_sections,
                                     UINT32 resmap_sec_idx, const WCHAR *pri_dir,
-                                    struct pri_resource_map *out_rm)
+                                    struct pri_resource_map *out_rm,
+                                    struct pri_resmap_index *out_idx)
 {
     struct pri_reader r;
     UINT16 env_refs_size, num_env_refs, schema_sec_idx, schema_ref_size, decn_sec_idx;
@@ -802,6 +883,7 @@ static HRESULT parse_resmap_section(const struct raw_section *sections, UINT32 n
     HRESULT hr = S_OK;
 
     memset(out_rm, 0, sizeof(*out_rm));
+    if (out_idx) memset(out_idx, 0, sizeof(*out_idx));
     memset(&schema, 0, sizeof(schema));
     memset(&decn, 0, sizeof(decn));
 
@@ -1111,7 +1193,7 @@ static HRESULT parse_resmap_section(const struct raw_section *sections, UINT32 n
                 if (FAILED(hr)) goto done;
                 hr = attach_qset_qualifiers(&decn, qset_idx, &cand);
                 if (FAILED(hr)) { pri_candidate_free_fields(&cand); goto done; }
-                hr = resmap_add_item_candidate(out_rm, schema.item_paths[item_id], &cand);
+                hr = resmap_add_item_candidate(out_rm, out_idx, schema.item_paths[item_id], &cand);
                 if (FAILED(hr)) { pri_candidate_free_fields(&cand); goto done; }
             }
         }
@@ -1162,6 +1244,7 @@ HRESULT pri_parse_buffer(const BYTE *buf, SIZE_T size, const WCHAR *file_path, s
     UINT16 ver_flags, hdr_ver, num_sections, content_idx;
     UINT32 total_file_size, toc_offset, data_offset, resv, ftr_sentinel, ftr_total;
     struct raw_section *sections = NULL;
+    struct pri_loaded_file_ext *loaded_ext = NULL;
     struct pri_loaded_file *loaded = NULL;
     UINT16 *resmap_indices = NULL;
     UINT32 num_resmaps = 0, primary_map_sec = 0xFFFF;
@@ -1307,21 +1390,27 @@ HRESULT pri_parse_buffer(const BYTE *buf, SIZE_T size, const WCHAR *file_path, s
         }
     }
 
-    if (!(loaded = calloc(1, sizeof(*loaded)))) { hr = E_OUTOFMEMORY; goto fail; }
+    if (!(loaded_ext = calloc(1, sizeof(*loaded_ext)))) { hr = E_OUTOFMEMORY; goto fail; }
+    loaded = &loaded_ext->pub;
     loaded->file_path = wcsdup(file_path ? file_path : L"");
     loaded->pri_dir = dirname_dup(file_path);
     if (!loaded->file_path || !loaded->pri_dir) { hr = E_OUTOFMEMORY; goto fail; }
 
     if (num_resmaps)
     {
-        if (!(loaded->maps = calloc(num_resmaps, sizeof(*loaded->maps)))) { hr = E_OUTOFMEMORY; goto fail; }
+        if (!(loaded->maps = calloc(num_resmaps, sizeof(*loaded->maps))) ||
+            !(loaded_ext->map_indices = calloc(num_resmaps, sizeof(*loaded_ext->map_indices))))
+        {
+            hr = E_OUTOFMEMORY;
+            goto fail;
+        }
         loaded->num_maps = num_resmaps;
         loaded->primary_map_idx = 0;
         for (i = 0; i < num_resmaps; i++)
         {
             if (resmap_indices[i] == primary_map_sec) loaded->primary_map_idx = i;
             hr = parse_resmap_section(sections, num_sections, resmap_indices[i],
-                                      loaded->pri_dir, &loaded->maps[i]);
+                                      loaded->pri_dir, &loaded->maps[i], &loaded_ext->map_indices[i]);
             if (FAILED(hr)) goto fail;
         }
     }
@@ -1652,10 +1741,9 @@ static double score_single_qualifier(const struct pri_qualifier *q, const struct
     }
 }
 
-static int compare_eval_candidates(const void *pa, const void *pb)
+static int compare_eval_scores(const struct mrm_eval_candidate *a, UINT32 a_order,
+                               const struct mrm_eval_candidate *b, UINT32 b_order)
 {
-    const struct mrm_eval_candidate *a = pa;
-    const struct mrm_eval_candidate *b = pb;
     int a_qualified_match = (a->is_match && a->cand->num_qualifiers > 0) ? 1 : 0;
     int b_qualified_match = (b->is_match && b->cand->num_qualifiers > 0) ? 1 : 0;
 
@@ -1679,9 +1767,89 @@ static int compare_eval_candidates(const void *pa, const void *pb)
         return b->is_default - a->is_default;
 
     /* Original PRI declaration order */
-    if (a->cand->decl_order != b->cand->decl_order)
-        return (a->cand->decl_order < b->cand->decl_order) ? -1 : 1;
+    if (a_order != b_order)
+        return (a_order < b_order) ? -1 : 1;
     return 0;
+}
+
+static int compare_eval_candidates(const void *pa, const void *pb)
+{
+    const struct mrm_eval_candidate *a = pa;
+    const struct mrm_eval_candidate *b = pb;
+    return compare_eval_scores(a, a->cand->decl_order, b, b->cand->decl_order);
+}
+
+static void evaluate_candidate_score(const struct pri_candidate *c,
+                                     const struct mrm_context_snapshot *ctx,
+                                     struct mrm_eval_candidate *ev)
+{
+    UINT32 j;
+    BOOL all_matched = TRUE;
+    BOOL used_fallback = FALSE;
+    BOOL all_default = TRUE;
+    UINT16 best_prio = 0;
+    double best_sc = 0.0;
+    double min_fb = 1.0;
+
+    memset(ev, 0, sizeof(*ev));
+    ev->cand = (struct pri_candidate *)c;
+
+    if (c->num_qualifiers == 0)
+    {
+        ev->is_default = TRUE;
+        ev->is_match = TRUE;
+        ev->is_match_as_default = FALSE;
+        ev->top_priority = 0;
+        ev->top_score = 0.0;
+        return;
+    }
+
+    for (j = 0; j < c->num_qualifiers; j++)
+    {
+        const struct pri_qualifier *q = &c->qualifiers[j];
+        double sc = score_single_qualifier(q, ctx);
+        BOOL qmatch = (sc > 0.0);
+        BOOL qdef = (q->fallback_score > 0.0);
+
+        if (!qdef) all_default = FALSE;
+        if (qmatch)
+        {
+            if (q->priority > best_prio || (q->priority == best_prio && sc > best_sc))
+            {
+                best_prio = q->priority;
+                best_sc = sc;
+            }
+        }
+        else if (qdef)
+        {
+            used_fallback = TRUE;
+            if (q->fallback_score < min_fb) min_fb = q->fallback_score;
+        }
+        else
+        {
+            all_matched = FALSE;
+        }
+    }
+
+    ev->is_default = all_default;
+    if (all_matched && !used_fallback)
+    {
+        ev->is_match = TRUE;
+        ev->is_match_as_default = FALSE;
+        ev->top_priority = best_prio;
+        ev->top_score = best_sc;
+    }
+    else if (all_matched && used_fallback)
+    {
+        ev->is_match = FALSE;
+        ev->is_match_as_default = TRUE;
+        ev->fallback_score = min_fb;
+    }
+    else
+    {
+        ev->is_match = FALSE;
+        ev->is_match_as_default = FALSE;
+    }
 }
 
 void mrm_eval_candidates_free(struct mrm_eval_candidate *evals, UINT32 count)
@@ -1965,7 +2133,7 @@ HRESULT mrm_store_collect_candidates(struct mrm_store *store, const WCHAR *map_n
 {
     struct pri_candidate *arr = NULL;
     UINT32 count = 0, cap = 0;
-    UINT32 f, m, i, c;
+    UINT32 f, m, c;
     BOOL map_found = FALSE;
     const WCHAR *resolved_map = NULL;
 
@@ -1985,35 +2153,25 @@ HRESULT mrm_store_collect_candidates(struct mrm_store *store, const WCHAR *map_n
     for (f = 0; f < store->num_files; f++)
     {
         struct pri_loaded_file *lf = store->files[f];
+        struct pri_loaded_file_ext *lfe = (struct pri_loaded_file_ext *)lf;
         for (m = 0; m < lf->num_maps; m++)
         {
             struct pri_resource_map *rm = &lf->maps[m];
+            struct pri_named_resource *item;
             if (!map_matches_name(store, rm, map_name)) continue;
             map_found = TRUE;
             if (!resolved_map) resolved_map = rm->simple_name;
 
-            for (i = 0; i < rm->num_items; i++)
+            item = resmap_find_item(rm, lfe->map_indices ? &lfe->map_indices[m] : NULL, resource_path);
+            if (item)
             {
-                if (!_wcsicmp(rm->items[i].name, resource_path))
+                for (c = 0; c < item->num_candidates; c++)
                 {
-                    for (c = 0; c < rm->items[i].num_candidates; c++)
+                    if (count == cap)
                     {
-                        if (count == cap)
-                        {
-                            UINT32 ncap = cap ? cap * 2 : 4;
-                            struct pri_candidate *narr = realloc(arr, ncap * sizeof(*narr));
-                            if (!narr)
-                            {
-                                UINT32 k;
-                                for (k = 0; k < count; k++) pri_candidate_free_fields(&arr[k]);
-                                free(arr);
-                                ReleaseSRWLockShared(&store->lock);
-                                return E_OUTOFMEMORY;
-                            }
-                            arr = narr;
-                            cap = ncap;
-                        }
-                        if (FAILED(pri_candidate_clone(&rm->items[i].candidates[c], &arr[count])))
+                        UINT32 ncap = cap ? cap * 2 : 4;
+                        struct pri_candidate *narr = realloc(arr, ncap * sizeof(*narr));
+                        if (!narr)
                         {
                             UINT32 k;
                             for (k = 0; k < count; k++) pri_candidate_free_fields(&arr[k]);
@@ -2021,9 +2179,19 @@ HRESULT mrm_store_collect_candidates(struct mrm_store *store, const WCHAR *map_n
                             ReleaseSRWLockShared(&store->lock);
                             return E_OUTOFMEMORY;
                         }
-                        arr[count].decl_order = count;
-                        count++;
+                        arr = narr;
+                        cap = ncap;
                     }
+                    if (FAILED(pri_candidate_clone(&item->candidates[c], &arr[count])))
+                    {
+                        UINT32 k;
+                        for (k = 0; k < count; k++) pri_candidate_free_fields(&arr[k]);
+                        free(arr);
+                        ReleaseSRWLockShared(&store->lock);
+                        return E_OUTOFMEMORY;
+                    }
+                    arr[count].decl_order = count;
+                    count++;
                 }
             }
         }
@@ -2047,33 +2215,99 @@ HRESULT mrm_store_resolve_string(struct mrm_store *store, const WCHAR *map_name,
                                  const WCHAR *resource_path, const struct mrm_context_snapshot *ctx,
                                  WCHAR **out_str)
 {
-    struct pri_candidate *cands = NULL;
-    UINT32 num_cands = 0, eval_count = 0, i;
-    struct mrm_eval_candidate *evals = NULL;
-    HRESULT hr;
+    struct mrm_eval_candidate best;
+    UINT32 best_order = 0, cand_count = 0;
+    UINT32 f, m, c;
+    BOOL map_found = FALSE;
+    HRESULT hr = S_OK;
 
     *out_str = NULL;
-    hr = mrm_store_collect_candidates(store, map_name, resource_path, &cands, &num_cands, NULL);
-    if (FAILED(hr)) return hr;
+    if (!store || !resource_path || !resource_path[0])
+        return HRESULT_FROM_WIN32(ERROR_MRM_NAMED_RESOURCE_NOT_FOUND);
 
-    hr = mrm_evaluate_candidates(cands, num_cands, ctx, &evals, &eval_count);
-    if (SUCCEEDED(hr))
+    memset(&best, 0, sizeof(best));
+    AcquireSRWLockShared(&store->lock);
+    if (!store->num_files)
     {
-        if (!eval_count || (!evals[0].is_match && !evals[0].is_match_as_default && !evals[0].is_default))
-            hr = HRESULT_FROM_WIN32(ERROR_MRM_NO_MATCH_OR_DEFAULT_CANDIDATE);
-        else if (evals[0].cand->kind == ResourceCandidateKind_EmbeddedData)
-            hr = HRESULT_FROM_WIN32(ERROR_MRM_RESOURCE_TYPE_MISMATCH);
-        else
+        ReleaseSRWLockShared(&store->lock);
+        return HRESULT_FROM_WIN32(ERROR_MRM_MAP_NOT_FOUND);
+    }
+
+    for (f = 0; f < store->num_files; f++)
+    {
+        struct pri_loaded_file *lf = store->files[f];
+        struct pri_loaded_file_ext *lfe = (struct pri_loaded_file_ext *)lf;
+        for (m = 0; m < lf->num_maps; m++)
         {
-            *out_str = wcsdup(evals[0].cand->value_str ? evals[0].cand->value_str : L"");
-            if (!*out_str) hr = E_OUTOFMEMORY;
+            struct pri_resource_map *rm = &lf->maps[m];
+            struct pri_named_resource *item;
+            if (!map_matches_name(store, rm, map_name)) continue;
+            map_found = TRUE;
+
+            item = resmap_find_item(rm, lfe->map_indices ? &lfe->map_indices[m] : NULL, resource_path);
+            if (item)
+            {
+                for (c = 0; c < item->num_candidates; c++)
+                {
+                    struct mrm_eval_candidate cur;
+                    evaluate_candidate_score(&item->candidates[c], ctx, &cur);
+                    if (!cand_count || compare_eval_scores(&cur, cand_count, &best, best_order) < 0)
+                    {
+                        best = cur;
+                        best_order = cand_count;
+                    }
+                    cand_count++;
+                }
+            }
         }
     }
 
-    mrm_eval_candidates_free(evals, eval_count);
-    for (i = 0; i < num_cands; i++) pri_candidate_free_fields(&cands[i]);
-    free(cands);
+    if (!map_found)
+        hr = HRESULT_FROM_WIN32(ERROR_MRM_MAP_NOT_FOUND);
+    else if (!cand_count)
+        hr = HRESULT_FROM_WIN32(ERROR_MRM_NAMED_RESOURCE_NOT_FOUND);
+    else if (!best.is_match && !best.is_match_as_default && !best.is_default)
+        hr = HRESULT_FROM_WIN32(ERROR_MRM_NO_MATCH_OR_DEFAULT_CANDIDATE);
+    else if (best.cand->kind == ResourceCandidateKind_EmbeddedData)
+        hr = HRESULT_FROM_WIN32(ERROR_MRM_RESOURCE_TYPE_MISMATCH);
+    else
+    {
+        *out_str = wcsdup(best.cand->value_str ? best.cand->value_str : L"");
+        if (!*out_str) hr = E_OUTOFMEMORY;
+    }
+
+    ReleaseSRWLockShared(&store->lock);
     return hr;
+}
+
+BOOL mrm_store_has_item(struct mrm_store *store, const WCHAR *map_name, const WCHAR *resource_path);
+BOOL mrm_store_has_item(struct mrm_store *store, const WCHAR *map_name, const WCHAR *resource_path)
+{
+    UINT32 f, m;
+    BOOL found = FALSE;
+
+    if (!store || !resource_path || !resource_path[0]) return FALSE;
+
+    AcquireSRWLockShared(&store->lock);
+    for (f = 0; f < store->num_files && !found; f++)
+    {
+        struct pri_loaded_file *lf = store->files[f];
+        struct pri_loaded_file_ext *lfe = (struct pri_loaded_file_ext *)lf;
+        for (m = 0; m < lf->num_maps; m++)
+        {
+            struct pri_resource_map *rm = &lf->maps[m];
+            struct pri_named_resource *item;
+            if (!map_matches_name(store, rm, map_name)) continue;
+            item = resmap_find_item(rm, lfe->map_indices ? &lfe->map_indices[m] : NULL, resource_path);
+            if (item && item->num_candidates)
+            {
+                found = TRUE;
+                break;
+            }
+        }
+    }
+    ReleaseSRWLockShared(&store->lock);
+    return found;
 }
 
 BOOL mrm_store_has_subtree(struct mrm_store *store, const WCHAR *map_name, const WCHAR *prefix)
@@ -2109,12 +2343,144 @@ BOOL mrm_store_has_subtree(struct mrm_store *store, const WCHAR *map_name, const
     return found;
 }
 
+HRESULT mrm_store_count_items(struct mrm_store *store, const WCHAR *map_name, const WCHAR *prefix,
+                              UINT32 *out_count);
+HRESULT mrm_store_count_items(struct mrm_store *store, const WCHAR *map_name, const WCHAR *prefix,
+                              UINT32 *out_count)
+{
+    const struct pri_resource_map *single_rm = NULL;
+    const WCHAR **seen = NULL;
+    UINT32 seen_cap = 0, matching_maps = 0, count = 0;
+    UINT32 f, m, i;
+    size_t plen = prefix ? wcslen(prefix) : 0;
+
+    if (!out_count) return E_INVALIDARG;
+    *out_count = 0;
+    if (!store) return S_OK;
+
+    AcquireSRWLockShared(&store->lock);
+    for (f = 0; f < store->num_files; f++)
+    {
+        struct pri_loaded_file *lf = store->files[f];
+        for (m = 0; m < lf->num_maps; m++)
+        {
+            if (map_matches_name(store, &lf->maps[m], map_name))
+            {
+                matching_maps++;
+                single_rm = &lf->maps[m];
+            }
+        }
+    }
+
+    if (!matching_maps)
+    {
+        ReleaseSRWLockShared(&store->lock);
+        return S_OK;
+    }
+
+    if (matching_maps == 1)
+    {
+        for (i = 0; i < single_rm->num_items; i++)
+        {
+            const WCHAR *name = single_rm->items[i].name;
+            const WCHAR *rel = name;
+            if (plen)
+            {
+                if (_wcsnicmp(name, prefix, plen) || name[plen] != L'/') continue;
+                rel = name + plen + 1;
+            }
+            if (!rel[0]) continue;
+            count++;
+        }
+        ReleaseSRWLockShared(&store->lock);
+        *out_count = count;
+        return S_OK;
+    }
+
+    for (f = 0; f < store->num_files; f++)
+    {
+        struct pri_loaded_file *lf = store->files[f];
+        for (m = 0; m < lf->num_maps; m++)
+        {
+            struct pri_resource_map *rm = &lf->maps[m];
+            if (!map_matches_name(store, rm, map_name)) continue;
+            for (i = 0; i < rm->num_items; i++)
+            {
+                const WCHAR *name = rm->items[i].name;
+                const WCHAR *rel = name;
+                UINT32 h, mask, slot;
+                BOOL dup = FALSE;
+
+                if (plen)
+                {
+                    if (_wcsnicmp(name, prefix, plen) || name[plen] != L'/') continue;
+                    rel = name + plen + 1;
+                }
+                if (!rel[0]) continue;
+
+                h = resmap_hash_ci(rel);
+                if (seen_cap)
+                {
+                    mask = seen_cap - 1;
+                    slot = h & mask;
+                    while (seen[slot])
+                    {
+                        if (!_wcsicmp(seen[slot], rel)) { dup = TRUE; break; }
+                        slot = (slot + 1) & mask;
+                    }
+                }
+                if (dup) continue;
+
+                if (!seen_cap || (UINT64)(count + 1) * 10 >= (UINT64)seen_cap * 7)
+                {
+                    UINT32 ncap = seen_cap ? seen_cap * 2 : 64;
+                    const WCHAR **nb = calloc(ncap, sizeof(*nb));
+                    UINT32 k;
+                    if (!nb)
+                    {
+                        free(seen);
+                        ReleaseSRWLockShared(&store->lock);
+                        return E_OUTOFMEMORY;
+                    }
+                    for (k = 0; k < seen_cap; k++)
+                    {
+                        if (seen[k])
+                        {
+                            UINT32 s = resmap_hash_ci(seen[k]) & (ncap - 1);
+                            while (nb[s]) s = (s + 1) & (ncap - 1);
+                            nb[s] = seen[k];
+                        }
+                    }
+                    free(seen);
+                    seen = nb;
+                    seen_cap = ncap;
+                }
+
+                mask = seen_cap - 1;
+                slot = h & mask;
+                while (seen[slot]) slot = (slot + 1) & mask;
+                seen[slot] = rel;
+                count++;
+            }
+        }
+    }
+
+    free(seen);
+    ReleaseSRWLockShared(&store->lock);
+    *out_count = count;
+    return S_OK;
+}
+
 HRESULT mrm_store_list_items(struct mrm_store *store, const WCHAR *map_name, const WCHAR *prefix,
                              WCHAR ***out_keys, WCHAR ***out_full_paths, UINT32 *out_count)
 {
     WCHAR **keys = NULL, **paths = NULL;
+    UINT32 *seen_buckets = NULL;
+    UINT32 seen_cap = 0, matching_maps = 0;
+    const struct pri_resource_map *single_rm = NULL;
     UINT32 count = 0, cap = 0;
     UINT32 f, m, i, k;
+    BOOL need_dedup;
     size_t plen = prefix ? wcslen(prefix) : 0;
 
     *out_keys = NULL;
@@ -2127,13 +2493,41 @@ HRESULT mrm_store_list_items(struct mrm_store *store, const WCHAR *map_name, con
         struct pri_loaded_file *lf = store->files[f];
         for (m = 0; m < lf->num_maps; m++)
         {
+            if (map_matches_name(store, &lf->maps[m], map_name))
+            {
+                matching_maps++;
+                single_rm = &lf->maps[m];
+            }
+        }
+    }
+
+    if (!matching_maps)
+    {
+        ReleaseSRWLockShared(&store->lock);
+        return S_OK;
+    }
+
+    need_dedup = (matching_maps > 1);
+    if (!need_dedup && !plen && single_rm->num_items)
+    {
+        keys = malloc(single_rm->num_items * sizeof(*keys));
+        paths = malloc(single_rm->num_items * sizeof(*paths));
+        if (!keys || !paths) goto oom;
+        cap = single_rm->num_items;
+    }
+
+    for (f = 0; f < store->num_files; f++)
+    {
+        struct pri_loaded_file *lf = store->files[f];
+        for (m = 0; m < lf->num_maps; m++)
+        {
             struct pri_resource_map *rm = &lf->maps[m];
             if (!map_matches_name(store, rm, map_name)) continue;
             for (i = 0; i < rm->num_items; i++)
             {
                 const WCHAR *name = rm->items[i].name;
                 const WCHAR *rel = name;
-                BOOL dup = FALSE;
+                UINT32 h = 0;
 
                 if (plen)
                 {
@@ -2142,11 +2536,39 @@ HRESULT mrm_store_list_items(struct mrm_store *store, const WCHAR *map_name, con
                 }
                 if (!rel[0]) continue;
 
-                for (k = 0; k < count; k++)
+                if (need_dedup)
                 {
-                    if (!_wcsicmp(keys[k], rel)) { dup = TRUE; break; }
+                    BOOL dup = FALSE;
+                    h = resmap_hash_ci(rel);
+                    if (seen_cap)
+                    {
+                        UINT32 mask = seen_cap - 1;
+                        UINT32 slot = h & mask;
+                        while (seen_buckets[slot] != 0xFFFFFFFFu)
+                        {
+                            if (!_wcsicmp(keys[seen_buckets[slot]], rel)) { dup = TRUE; break; }
+                            slot = (slot + 1) & mask;
+                        }
+                    }
+                    if (dup) continue;
+
+                    if (!seen_cap || (UINT64)(count + 1) * 10 >= (UINT64)seen_cap * 7)
+                    {
+                        UINT32 ncap = seen_cap ? seen_cap * 2 : 64;
+                        UINT32 *nb = malloc(ncap * sizeof(*nb));
+                        if (!nb) goto oom;
+                        memset(nb, 0xFF, ncap * sizeof(*nb));
+                        for (k = 0; k < count; k++)
+                        {
+                            UINT32 s = resmap_hash_ci(keys[k]) & (ncap - 1);
+                            while (nb[s] != 0xFFFFFFFFu) s = (s + 1) & (ncap - 1);
+                            nb[s] = k;
+                        }
+                        free(seen_buckets);
+                        seen_buckets = nb;
+                        seen_cap = ncap;
+                    }
                 }
-                if (dup) continue;
 
                 if (count == cap)
                 {
@@ -2157,11 +2579,7 @@ HRESULT mrm_store_list_items(struct mrm_store *store, const WCHAR *map_name, con
                     {
                         if (nk) keys = nk;
                         if (np) paths = np;
-                        for (k = 0; k < count; k++) { free(keys[k]); free(paths[k]); }
-                        free(keys);
-                        free(paths);
-                        ReleaseSRWLockShared(&store->lock);
-                        return E_OUTOFMEMORY;
+                        goto oom;
                     }
                     keys = nk;
                     paths = np;
@@ -2174,22 +2592,35 @@ HRESULT mrm_store_list_items(struct mrm_store *store, const WCHAR *map_name, con
                 {
                     free(keys[count]);
                     free(paths[count]);
-                    for (k = 0; k < count; k++) { free(keys[k]); free(paths[k]); }
-                    free(keys);
-                    free(paths);
-                    ReleaseSRWLockShared(&store->lock);
-                    return E_OUTOFMEMORY;
+                    goto oom;
+                }
+
+                if (need_dedup)
+                {
+                    UINT32 mask = seen_cap - 1;
+                    UINT32 slot = h & mask;
+                    while (seen_buckets[slot] != 0xFFFFFFFFu) slot = (slot + 1) & mask;
+                    seen_buckets[slot] = count;
                 }
                 count++;
             }
         }
     }
+    free(seen_buckets);
     ReleaseSRWLockShared(&store->lock);
 
     *out_keys = keys;
     *out_full_paths = paths;
     *out_count = count;
     return S_OK;
+
+oom:
+    free(seen_buckets);
+    for (k = 0; k < count; k++) { free(keys[k]); free(paths[k]); }
+    free(keys);
+    free(paths);
+    ReleaseSRWLockShared(&store->lock);
+    return E_OUTOFMEMORY;
 }
 
 HRESULT mrm_store_list_maps(struct mrm_store *store, WCHAR ***out_maps, UINT32 *out_count)

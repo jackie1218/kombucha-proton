@@ -87,6 +87,9 @@ struct session
     DWORD passport_flags;
     unsigned int websocket_receive_buffer_size;
     unsigned int websocket_send_buffer_size;
+    CredHandle cred_handle;
+    DWORD cred_handle_protocols;
+    BOOL cred_handle_initialized;
 };
 
 struct connect
@@ -116,12 +119,16 @@ struct netconn
     const CERT_CHAIN_CONTEXT *chain;
     SecPkgContext_StreamSizes ssl_sizes;
     char *ssl_read_buf, *ssl_write_buf;
-    char *extra_buf;
+    size_t extra_off;
     size_t extra_len;
     char *peek_msg;
     char *peek_msg_mem;
     size_t peek_len;
     HANDLE port;
+    int send_timeout;
+    int recv_timeout;
+    BOOL send_timeout_set;
+    BOOL recv_timeout_set;
 };
 
 struct header
@@ -221,9 +228,10 @@ struct request
     BOOL  read_chunked_size; /* chunk size remaining */
     DWORD read_pos;       /* current read position in read_buf */
     DWORD read_size;      /* valid data size in read_buf */
-    char  read_buf[8192]; /* buffer for already read but not returned data */
+    char  read_buf[16384]; /* buffer for already read but not returned data */
     struct header *headers;
     DWORD num_headers;
+    DWORD headers_cap;
     struct authinfo *authinfo;
     struct authinfo *proxy_authinfo;
     struct queue queue;

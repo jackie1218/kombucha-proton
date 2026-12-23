@@ -73,8 +73,12 @@ static int shm_addrs_size;  /* length of the allocated shm_addrs array */
 static int is_fsync_initialized;
 
 static uint64_t *shm_idx_free_map;
+static uint64_t *shm_idx_orphaned_map;
 static uint32_t shm_idx_free_map_size; /* uint64_t word count */
 static uint32_t shm_idx_free_search_start_hint;
+static unsigned int *orphaned_shm_indices;
+static unsigned int orphaned_shm_count;
+static unsigned int orphaned_shm_capacity;
 
 #define BITS_IN_FREE_MAP_WORD (8 * sizeof(*shm_idx_free_map))
 
@@ -117,6 +121,7 @@ void fsync_init(void)
 
     shm_idx_free_map_size = 256;
     shm_idx_free_map = malloc( shm_idx_free_map_size * sizeof(*shm_idx_free_map) );
+    shm_idx_orphaned_map = calloc( shm_idx_free_map_size, sizeof(*shm_idx_orphaned_map) );
     memset( shm_idx_free_map, 0xff, shm_idx_free_map_size * sizeof(*shm_idx_free_map) );
     shm_idx_free_map[0] &= ~(uint64_t)1; /* Avoid allocating shm_index 0. */
 
@@ -202,7 +207,7 @@ unsigned int fsync_alloc_shm( int low, int high )
     if (!shm_idx)
     {
         uint32_t old_size, new_size;
-        uint64_t *new_alloc;
+        uint64_t *new_alloc, *new_orphaned;
 
         old_size = shm_idx_free_map_size;
         new_size = old_size + 256;
@@ -213,8 +218,17 @@ unsigned int fsync_alloc_shm( int low, int high )
                 new_size * sizeof(*new_alloc) );
             return 0;
         }
-        memset( new_alloc + old_size, 0xff, (new_size - old_size) * sizeof(*new_alloc) );
         shm_idx_free_map = new_alloc;
+        new_orphaned = realloc( shm_idx_orphaned_map, new_size * sizeof(*new_orphaned) );
+        if (!new_orphaned)
+        {
+            fprintf( stderr, "fsync: couldn't expand shm_idx_orphaned_map to size %zd.",
+                new_size * sizeof(*new_orphaned) );
+            return 0;
+        }
+        memset( new_alloc + old_size, 0xff, (new_size - old_size) * sizeof(*new_alloc) );
+        memset( new_orphaned + old_size, 0, (new_size - old_size) * sizeof(*new_orphaned) );
+        shm_idx_orphaned_map = new_orphaned;
         shm_idx_free_map_size = new_size;
         shm_idx = alloc_shm_idx_from_word( old_size );
     }
@@ -244,6 +258,39 @@ unsigned int fsync_alloc_shm( int low, int high )
 #endif
 }
 
+static void add_orphaned_shm_idx( unsigned int shm_idx, unsigned int word_idx, uint64_t mask )
+{
+    if (shm_idx_orphaned_map[word_idx] & mask) return;
+
+    if (orphaned_shm_count == orphaned_shm_capacity)
+    {
+        unsigned int new_cap = orphaned_shm_capacity ? orphaned_shm_capacity * 2 : 64;
+        unsigned int *new_arr = realloc( orphaned_shm_indices, new_cap * sizeof(*new_arr) );
+        if (!new_arr) return;
+        orphaned_shm_indices = new_arr;
+        orphaned_shm_capacity = new_cap;
+    }
+    shm_idx_orphaned_map[word_idx] |= mask;
+    orphaned_shm_indices[orphaned_shm_count++] = shm_idx;
+}
+
+static void remove_orphaned_shm_idx( unsigned int shm_idx, unsigned int word_idx, uint64_t mask )
+{
+    unsigned int i;
+
+    if (!(shm_idx_orphaned_map[word_idx] & mask)) return;
+    shm_idx_orphaned_map[word_idx] &= ~mask;
+
+    for (i = 0; i < orphaned_shm_count; ++i)
+    {
+        if (orphaned_shm_indices[i] == shm_idx)
+        {
+            orphaned_shm_indices[i] = orphaned_shm_indices[--orphaned_shm_count];
+            break;
+        }
+    }
+}
+
 void fsync_free_shm_idx( int shm_idx )
 {
     unsigned int idx;
@@ -260,14 +307,17 @@ void fsync_free_shm_idx( int shm_idx )
         return;
     }
 
+    idx = shm_idx / BITS_IN_FREE_MAP_WORD;
+    mask = (uint64_t)1 << (shm_idx % BITS_IN_FREE_MAP_WORD);
+
     if (__atomic_sub_fetch( &shm[2], 1, __ATOMIC_SEQ_CST ))
     {
         /* Sync object is still referenced in a process. */
+        add_orphaned_shm_idx( shm_idx, idx, mask );
         return;
     }
 
-    idx = shm_idx / BITS_IN_FREE_MAP_WORD;
-    mask = (uint64_t)1 << (shm_idx % BITS_IN_FREE_MAP_WORD);
+    remove_orphaned_shm_idx( shm_idx, idx, mask );
     assert( !(shm_idx_free_map[idx] & mask) );
     shm_idx_free_map[idx] |= mask;
     if (idx < shm_idx_free_search_start_hint)
@@ -279,23 +329,17 @@ void fsync_free_shm_idx( int shm_idx )
  * process kill. */
 void fsync_cleanup_process_shm_indices( process_id_t id )
 {
-    uint64_t free_word;
-    unsigned int i, j;
-    void *shmbase;
+    unsigned int i;
     int *shm;
 
-    for (i = 0; i < shm_idx_free_map_size; ++i)
+    if (!orphaned_shm_count) return;
+
+    for (i = orphaned_shm_count; i > 0; --i)
     {
-        free_word = shm_idx_free_map[i];
-        if (free_word == ~(uint64_t)0) continue;
-        shmbase = get_shm( i * BITS_IN_FREE_MAP_WORD );
-        for (j = !i; j < BITS_IN_FREE_MAP_WORD; ++j)
-        {
-            shm = (int *)((char *)shmbase + j * 16);
-            if (!(free_word & ((uint64_t)1 << j)) && shm[3] == id
-                  && __atomic_load_n( &shm[2], __ATOMIC_SEQ_CST ) == 1)
-                fsync_free_shm_idx( i * BITS_IN_FREE_MAP_WORD + j );
-        }
+        unsigned int shm_idx = orphaned_shm_indices[i - 1];
+        shm = get_shm( shm_idx );
+        if (shm[3] == id && __atomic_load_n( &shm[2], __ATOMIC_SEQ_CST ) == 1)
+            fsync_free_shm_idx( shm_idx );
     }
 }
 

@@ -721,6 +721,7 @@ struct wined3d_context_vk
     struct list free_stream_output_statistics_query_pools;
 
     struct wined3d_retired_objects_vk retired;
+    VkPipelineCache vk_pipeline_cache;
     struct wine_rb_tree render_passes;
     struct wine_rb_tree pipeline_layouts;
     struct wine_rb_tree graphics_pipelines;

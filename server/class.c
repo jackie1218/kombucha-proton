@@ -159,9 +159,11 @@ int is_message_class( struct window_class *class )
 {
     static const WCHAR messageW[] = {'M','e','s','s','a','g','e'};
     static const struct unicode_str name = { messageW, sizeof(messageW) };
-    struct atom_table *table = get_user_atom_table();
+    static atom_t message_atom;
 
-    return (!class->local && class->shared->atom == find_atom( table, &name ));
+    if (class->local) return 0;
+    if (!message_atom) message_atom = add_atom( get_user_atom_table(), &name );
+    return class->shared->atom == message_atom;
 }
 
 int get_class_style( struct window_class *class )

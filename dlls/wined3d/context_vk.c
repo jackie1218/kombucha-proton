@@ -1947,6 +1947,8 @@ void wined3d_context_vk_cleanup(struct wined3d_context_vk *context_vk)
     wine_rb_destroy(&context_vk->graphics_pipelines, wined3d_context_vk_destroy_graphics_pipeline, context_vk);
     wine_rb_destroy(&context_vk->pipeline_layouts, wined3d_context_vk_destroy_pipeline_layout, context_vk);
     wine_rb_destroy(&context_vk->render_passes, wined3d_context_vk_destroy_render_pass, context_vk);
+    if (context_vk->vk_pipeline_cache)
+        VK_CALL(vkDestroyPipelineCache(device_vk->vk_device, context_vk->vk_pipeline_cache, NULL));
 
     wined3d_context_cleanup(&context_vk->c);
 }
@@ -3728,7 +3730,7 @@ static VkPipeline wined3d_context_vk_get_graphics_pipeline(struct wined3d_contex
     pipeline_vk->key = *key;
 
     if ((vr = VK_CALL(vkCreateGraphicsPipelines(device_vk->vk_device,
-            VK_NULL_HANDLE, 1, &key->pipeline_desc, NULL, &pipeline_vk->vk_pipeline))) < 0)
+            context_vk->vk_pipeline_cache, 1, &key->pipeline_desc, NULL, &pipeline_vk->vk_pipeline))) < 0)
     {
         WARN("Failed to create graphics pipeline, vr %s.\n", wined3d_debug_vkresult(vr));
         free(pipeline_vk);
@@ -4371,9 +4373,11 @@ static VkCommandPool create_command_pool(struct wined3d_device_vk *device_vk,
 
 HRESULT wined3d_context_vk_init(struct wined3d_context_vk *context_vk, struct wined3d_swapchain *swapchain)
 {
+    VkPipelineCacheCreateInfo cache_info;
     const struct wined3d_vk_info *vk_info;
     struct wined3d_adapter_vk *adapter_vk;
     struct wined3d_device_vk *device_vk;
+    VkResult vr;
 
     TRACE("context_vk %p, swapchain %p.\n", context_vk, swapchain);
 
@@ -4398,6 +4402,18 @@ HRESULT wined3d_context_vk_init(struct wined3d_context_vk *context_vk, struct wi
         VK_CALL(vkDestroyCommandPool(device_vk->vk_device, context_vk->vk_command_pool, NULL));
         wined3d_context_cleanup(&context_vk->c);
         return E_FAIL;
+    }
+
+    cache_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+    cache_info.pNext = NULL;
+    cache_info.flags = 0;
+    cache_info.initialDataSize = 0;
+    cache_info.pInitialData = NULL;
+    if ((vr = VK_CALL(vkCreatePipelineCache(device_vk->vk_device, &cache_info,
+            NULL, &context_vk->vk_pipeline_cache))) < 0)
+    {
+        WARN("Failed to create Vulkan pipeline cache, vr %s.\n", wined3d_debug_vkresult(vr));
+        context_vk->vk_pipeline_cache = VK_NULL_HANDLE;
     }
 
     wined3d_context_vk_init_graphics_pipeline_key(context_vk);

@@ -1395,12 +1395,40 @@ static int write_buffer(const struct pulse_stream *stream, BYTE *buffer, UINT32 
 #define PROCESS_BUFFER(type) do         \
 {                                       \
     type *p = (type*)buffer;            \
-    do                                  \
+    type *p_end = (type*)end;           \
+    if (channels == 2)                  \
     {                                   \
-        for (i = 0; i < channels; i++)  \
-            p[i] = p[i] * vol[i];       \
-        p += i;                         \
-    } while ((BYTE*)p != end);          \
+        const float v0 = vol[0];        \
+        const float v1 = vol[1];        \
+        if (v0 == v1)                   \
+        {                               \
+            for (; p < p_end; ++p)      \
+                *p = *p * v0;           \
+        }                               \
+        else                            \
+        {                               \
+            for (; p < p_end; p += 2)   \
+            {                           \
+                p[0] = p[0] * v0;       \
+                p[1] = p[1] * v1;       \
+            }                           \
+        }                               \
+    }                                   \
+    else if (channels == 1)             \
+    {                                   \
+        const float v0 = vol[0];        \
+        for (; p < p_end; ++p)          \
+            *p = *p * v0;               \
+    }                                   \
+    else                                \
+    {                                   \
+        do                              \
+        {                               \
+            for (i = 0; i < channels; i++) \
+                p[i] = p[i] * vol[i];   \
+            p += i;                     \
+        } while (p != p_end);           \
+    }                                   \
 } while (0)
     case PA_SAMPLE_S16LE:
         PROCESS_BUFFER(INT16);

@@ -530,6 +530,31 @@ static BSTR bstr_from_xmlCharN(const xmlChar *buf, int len)
     if (!buf)
         return NULL;
 
+    if (len >= 0)
+    {
+        int i;
+        BOOL is_ascii = TRUE;
+        for (i = 0; i < len; i++)
+        {
+            if (buf[i] & 0x80) { is_ascii = FALSE; break; }
+        }
+        if (is_ascii)
+        {
+            bstr = SysAllocStringLen(NULL, len);
+            if (bstr)
+            {
+                for (i = 0; i < len; i++)
+                    bstr[i] = buf[i];
+                bstr[len] = 0;
+            }
+            return bstr;
+        }
+    }
+    else if (len == -1)
+    {
+        return bstr_from_xmlChar(buf);
+    }
+
     dLen = MultiByteToWideChar(CP_UTF8, 0, (LPCSTR)buf, len, NULL, 0);
     if(len != -1) dLen++;
     bstr = SysAllocStringLen(NULL, dLen-1);
@@ -545,11 +570,28 @@ static BSTR QName_from_xmlChar(const xmlChar *prefix, const xmlChar *name)
 {
     xmlChar *qname;
     BSTR bstr;
+    const xmlChar *p1, *p2;
 
     if(!name) return NULL;
 
     if(!prefix || !*prefix)
         return bstr_from_xmlChar(name);
+
+    for (p1 = prefix; *p1 && !(*p1 & 0x80); p1++) {}
+    for (p2 = name; *p2 && !(*p2 & 0x80); p2++) {}
+    if (!*p1 && !*p2)
+    {
+        DWORD plen = (DWORD)(p1 - prefix), nlen = (DWORD)(p2 - name), i;
+        bstr = SysAllocStringLen(NULL, plen + 1 + nlen);
+        if (bstr)
+        {
+            for (i = 0; i < plen; i++) bstr[i] = prefix[i];
+            bstr[plen] = ':';
+            for (i = 0; i < nlen; i++) bstr[plen + 1 + i] = name[i];
+            bstr[plen + 1 + nlen] = 0;
+        }
+        return bstr;
+    }
 
     qname = xmlBuildQName(name, prefix, NULL, 0);
     bstr = bstr_from_xmlChar(qname);

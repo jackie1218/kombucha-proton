@@ -23,8 +23,15 @@
  */
 
 #include <assert.h>
+#include <float.h>
 #include <stdarg.h>
 #include <math.h>	/* Insomnia - pow() function */
+#ifdef __SSE__
+#include <xmmintrin.h>
+#endif
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
 
 #define COBJMACROS
 
@@ -292,6 +299,103 @@ void DSOUND_CheckEvent(const IDirectSoundBufferImpl *dsb, DWORD playpos, int len
     }
 }
 
+static inline void decode_stereo16_interleaved(const SHORT *src, float * __restrict__ dst, DWORD count)
+{
+    const float scale = 1.0f / (float)0x8000;
+    DWORD i = 0;
+
+#ifdef __SSE2__
+    const __m128 vscale = _mm_set1_ps(scale);
+    const __m128i zero = _mm_setzero_si128();
+    for (; i + 4 <= count; i += 4)
+    {
+        __m128i s = _mm_loadu_si128((const __m128i *)(src + i * 2));
+        __m128i lo = _mm_srai_epi32(_mm_unpacklo_epi16(zero, s), 16);
+        __m128i hi = _mm_srai_epi32(_mm_unpackhi_epi16(zero, s), 16);
+        _mm_storeu_ps(dst + i * 2, _mm_mul_ps(_mm_cvtepi32_ps(lo), vscale));
+        _mm_storeu_ps(dst + i * 2 + 4, _mm_mul_ps(_mm_cvtepi32_ps(hi), vscale));
+    }
+#endif
+    for (; i < count; ++i)
+    {
+        dst[i * 2] = src[i * 2] * scale;
+        dst[i * 2 + 1] = src[i * 2 + 1] * scale;
+    }
+}
+
+static inline void decode_mono16_to_stereo(const SHORT *src, float * __restrict__ dst, DWORD count)
+{
+    const float scale = 1.0f / (float)0x8000;
+    DWORD i = 0;
+
+#ifdef __SSE2__
+    const __m128 vscale = _mm_set1_ps(scale);
+    const __m128i zero = _mm_setzero_si128();
+    for (; i + 4 <= count; i += 4)
+    {
+        __m128i s = _mm_loadl_epi64((const __m128i *)(src + i));
+        __m128i lo = _mm_srai_epi32(_mm_unpacklo_epi16(zero, s), 16);
+        __m128 f = _mm_mul_ps(_mm_cvtepi32_ps(lo), vscale);
+        _mm_storeu_ps(dst + i * 2, _mm_unpacklo_ps(f, f));
+        _mm_storeu_ps(dst + i * 2 + 4, _mm_unpackhi_ps(f, f));
+    }
+#endif
+    for (; i < count; ++i)
+    {
+        float v = src[i] * scale;
+        dst[i * 2] = v;
+        dst[i * 2 + 1] = v;
+    }
+}
+
+static inline void decode_mono16(const SHORT *src, float * __restrict__ dst, DWORD count)
+{
+    const float scale = 1.0f / (float)0x8000;
+    DWORD i = 0;
+
+#ifdef __SSE2__
+    const __m128 vscale = _mm_set1_ps(scale);
+    const __m128i zero = _mm_setzero_si128();
+    for (; i + 8 <= count; i += 8)
+    {
+        __m128i s = _mm_loadu_si128((const __m128i *)(src + i));
+        __m128i lo = _mm_srai_epi32(_mm_unpacklo_epi16(zero, s), 16);
+        __m128i hi = _mm_srai_epi32(_mm_unpackhi_epi16(zero, s), 16);
+        _mm_storeu_ps(dst + i, _mm_mul_ps(_mm_cvtepi32_ps(lo), vscale));
+        _mm_storeu_ps(dst + i + 4, _mm_mul_ps(_mm_cvtepi32_ps(hi), vscale));
+    }
+#endif
+    for (; i < count; ++i)
+        dst[i] = src[i] * scale;
+}
+
+static inline void decode_stereo16_planar(const SHORT *src, float * __restrict__ dst_l,
+        float * __restrict__ dst_r, DWORD count)
+{
+    const float scale = 1.0f / (float)0x8000;
+    DWORD i = 0;
+
+#ifdef __SSE2__
+    const __m128 vscale = _mm_set1_ps(scale);
+    const __m128i zero = _mm_setzero_si128();
+    for (; i + 4 <= count; i += 4)
+    {
+        __m128i s = _mm_loadu_si128((const __m128i *)(src + i * 2));
+        __m128i lo = _mm_srai_epi32(_mm_unpacklo_epi16(zero, s), 16);
+        __m128i hi = _mm_srai_epi32(_mm_unpackhi_epi16(zero, s), 16);
+        __m128 f0 = _mm_mul_ps(_mm_cvtepi32_ps(lo), vscale);
+        __m128 f1 = _mm_mul_ps(_mm_cvtepi32_ps(hi), vscale);
+        _mm_storeu_ps(dst_l + i, _mm_shuffle_ps(f0, f1, _MM_SHUFFLE(2, 0, 2, 0)));
+        _mm_storeu_ps(dst_r + i, _mm_shuffle_ps(f0, f1, _MM_SHUFFLE(3, 1, 3, 1)));
+    }
+#endif
+    for (; i < count; ++i)
+    {
+        dst_l[i] = src[i * 2] * scale;
+        dst_r[i] = src[i * 2 + 1] * scale;
+    }
+}
+
 static inline float get_current_sample(const IDirectSoundBufferImpl *dsb,
         BYTE *buffer, DWORD buflen, DWORD mixpos, DWORD channel)
 {
@@ -305,7 +409,7 @@ static UINT cp_fields_noresample(IDirectSoundBufferImpl *dsb, UINT count)
     UINT istride = dsb->pwfx->nBlockAlign;
     UINT ostride = dsb->device->pwfx->nChannels * sizeof(float);
     UINT committed_samples = 0;
-    DWORD channel, i;
+    DWORD channel, i, pos;
 
     if (!secondarybuffer_is_audible(dsb))
         return count;
@@ -315,15 +419,130 @@ static UINT cp_fields_noresample(IDirectSoundBufferImpl *dsb, UINT count)
         committed_samples = committed_samples <= count ? committed_samples : count;
     }
 
+    if (!committed_samples && dsb->get == getbpp[1])
+    {
+        DWORD buflen = dsb->buflen;
+        DWORD looping = dsb->playflags & DSBPLAY_LOOPING;
+        BYTE *memory = dsb->buffer->memory;
+        float *dst = dsb->device->tmp_buffer;
+
+        if (dsb->put == putieee32 && dsb->mix_channels == 2
+                && dsb->pwfx->nChannels == 2 && dsb->device->pwfx->nChannels == 2)
+        {
+            DWORD mixpos = dsb->sec_mixpos;
+            DWORD done = 0;
+
+            if (!looping)
+            {
+                DWORD avail = mixpos < buflen ? min((buflen - mixpos) / 4, count) : 0;
+                if (avail)
+                    decode_stereo16_interleaved((const SHORT *)(memory + mixpos), dst, avail);
+                if (avail < count)
+                    memset(dst + avail * 2, 0, (count - avail) * 2 * sizeof(float));
+                return count;
+            }
+            mixpos %= buflen;
+            while (done < count)
+            {
+                DWORD chunk = min((buflen - mixpos) / 4, count - done);
+                if (!chunk)
+                    break;
+                decode_stereo16_interleaved((const SHORT *)(memory + mixpos), dst + done * 2, chunk);
+                done += chunk;
+                mixpos += chunk * 4;
+                if (mixpos >= buflen)
+                    mixpos = 0;
+            }
+            if (done == count)
+                return count;
+        }
+        else if (dsb->put == put_mono2stereo && dsb->mix_channels == 1
+                && dsb->pwfx->nChannels == 1 && dsb->device->pwfx->nChannels == 2)
+        {
+            DWORD mixpos = dsb->sec_mixpos;
+            DWORD done = 0;
+
+            if (!looping)
+            {
+                DWORD avail = mixpos < buflen ? min((buflen - mixpos) / 2, count) : 0;
+                if (avail)
+                    decode_mono16_to_stereo((const SHORT *)(memory + mixpos), dst, avail);
+                if (avail < count)
+                    memset(dst + avail * 2, 0, (count - avail) * 2 * sizeof(float));
+                return count;
+            }
+            mixpos %= buflen;
+            while (done < count)
+            {
+                DWORD chunk = min((buflen - mixpos) / 2, count - done);
+                if (!chunk)
+                    break;
+                decode_mono16_to_stereo((const SHORT *)(memory + mixpos), dst + done * 2, chunk);
+                done += chunk;
+                mixpos += chunk * 2;
+                if (mixpos >= buflen)
+                    mixpos = 0;
+            }
+            if (done == count)
+                return count;
+        }
+        else if (dsb->put == putieee32 && dsb->mix_channels == 1
+                && dsb->pwfx->nChannels == 1 && dsb->device->pwfx->nChannels == 1)
+        {
+            DWORD mixpos = dsb->sec_mixpos;
+            DWORD done = 0;
+
+            if (!looping)
+            {
+                DWORD avail = mixpos < buflen ? min((buflen - mixpos) / 2, count) : 0;
+                if (avail)
+                    decode_mono16((const SHORT *)(memory + mixpos), dst, avail);
+                if (avail < count)
+                    memset(dst + avail, 0, (count - avail) * sizeof(float));
+                return count;
+            }
+            mixpos %= buflen;
+            while (done < count)
+            {
+                DWORD chunk = min((buflen - mixpos) / 2, count - done);
+                if (!chunk)
+                    break;
+                decode_mono16((const SHORT *)(memory + mixpos), dst + done, chunk);
+                done += chunk;
+                mixpos += chunk * 2;
+                if (mixpos >= buflen)
+                    mixpos = 0;
+            }
+            if (done == count)
+                return count;
+        }
+    }
+
     for (i = 0; i < committed_samples; i++)
         for (channel = 0; channel < dsb->mix_channels; channel++)
             dsb->put(dsb, i * ostride, channel, get_current_sample(dsb, dsb->committedbuff,
                 dsb->writelead, dsb->committed_mixpos + i * istride, channel));
 
+    pos = dsb->sec_mixpos + i * istride;
+    if (dsb->playflags & DSBPLAY_LOOPING)
+        pos %= dsb->buflen;
     for (; i < count; i++)
+    {
+        if (pos >= dsb->buflen)
+        {
+            if (dsb->playflags & DSBPLAY_LOOPING)
+                pos -= dsb->buflen;
+            else
+            {
+                for (channel = 0; channel < dsb->mix_channels; channel++)
+                    dsb->put(dsb, i * ostride, channel, 0.0f);
+                continue;
+            }
+        }
         for (channel = 0; channel < dsb->mix_channels; channel++)
-            dsb->put(dsb, i * ostride, channel, get_current_sample(dsb, dsb->buffer->memory,
-                dsb->buflen, dsb->sec_mixpos + i * istride, channel));
+            dsb->put(dsb, i * ostride, channel, dsb->get(dsb, dsb->buffer->memory + pos, channel));
+        pos += istride;
+    }
 
     return count;
 }
@@ -344,6 +563,12 @@ static UINT cp_fields_resample(IDirectSoundBufferImpl *dsb, UINT count, LONG64 *
     UINT fir_cachesize = (fir_len + dsbfirstep - 2) / dsbfirstep;
     UINT required_input = max_ipos + fir_cachesize;
     float *intermediate, *fir_copy, *itmp;
+    float inv_den = (float)dsbfirstep / (float)dsb->freqAdjustDen;
+    float firgain = dsb->firgain;
+    float *tmp_buffer = dsb->device->tmp_buffer;
+    BOOL fast_put_stereo = (dsb->put == putieee32 && channels == 2 && dsb->device->pwfx->nChannels == 2);
+    BOOL fast_put_mono2stereo = (dsb->put == put_mono2stereo && channels == 1 && dsb->device->pwfx->nChannels == 2);
+    BOOL fast_put_mono = (dsb->put == putieee32 && channels == 1 && dsb->device->pwfx->nChannels == 1);
 
     DWORD len = required_input * channels;
     len += fir_cachesize;
@@ -374,40 +599,216 @@ static UINT cp_fields_resample(IDirectSoundBufferImpl *dsb, UINT count, LONG64 *
      * if you want -msse3 to have any effect.
      * This is good for CPU cache effects, too.
      */
-    itmp = intermediate;
-    for (channel = 0; channel < channels; channel++) {
-        for (i = 0; i < committed_samples; i++)
-            *(itmp++) = get_current_sample(dsb, dsb->committedbuff,
-                dsb->writelead, dsb->committed_mixpos + i * istride, channel);
-        for (; i < required_input; i++)
-            *(itmp++) = get_current_sample(dsb, dsb->buffer->memory,
-                    dsb->buflen, dsb->sec_mixpos + i * istride, channel);
+    if (!committed_samples && dsb->get == getbpp[1] && channels == 2 && dsb->pwfx->nChannels == 2)
+    {
+        DWORD buflen = dsb->buflen;
+        DWORD looping = dsb->playflags & DSBPLAY_LOOPING;
+        BYTE *memory = dsb->buffer->memory;
+        float *dst_l = intermediate;
+        float *dst_r = intermediate + required_input;
+        DWORD mixpos = dsb->sec_mixpos;
+        DWORD done = 0;
+
+        if (!looping)
+        {
+            DWORD avail = mixpos < buflen ? min((buflen - mixpos) / 4, required_input) : 0;
+            if (avail)
+                decode_stereo16_planar((const SHORT *)(memory + mixpos), dst_l, dst_r, avail);
+            if (avail < required_input)
+            {
+                memset(dst_l + avail, 0, (required_input - avail) * sizeof(float));
+                memset(dst_r + avail, 0, (required_input - avail) * sizeof(float));
+            }
+            done = required_input;
+        }
+        else
+        {
+            mixpos %= buflen;
+            while (done < required_input)
+            {
+                DWORD chunk = min((buflen - mixpos) / 4, required_input - done);
+                if (!chunk)
+                    break;
+                decode_stereo16_planar((const SHORT *)(memory + mixpos), dst_l + done, dst_r + done, chunk);
+                done += chunk;
+                mixpos += chunk * 4;
+                if (mixpos >= buflen)
+                    mixpos = 0;
+            }
+        }
+        if (done < required_input)
+        {
+            for (channel = 0; channel < channels; channel++)
+            {
+                itmp = intermediate + channel * required_input + done;
+                for (i = done; i < required_input; i++)
+                    *(itmp++) = get_current_sample(dsb, memory, buflen, dsb->sec_mixpos + i * istride, channel);
+            }
+        }
+    }
+    else if (!committed_samples && dsb->get == getbpp[1] && channels == 1 && dsb->pwfx->nChannels == 1)
+    {
+        DWORD buflen = dsb->buflen;
+        DWORD looping = dsb->playflags & DSBPLAY_LOOPING;
+        BYTE *memory = dsb->buffer->memory;
+        DWORD mixpos = dsb->sec_mixpos;
+        DWORD done = 0;
+
+        if (!looping)
+        {
+            DWORD avail = mixpos < buflen ? min((buflen - mixpos) / 2, required_input) : 0;
+            if (avail)
+                decode_mono16((const SHORT *)(memory + mixpos), intermediate, avail);
+            if (avail < required_input)
+                memset(intermediate + avail, 0, (required_input - avail) * sizeof(float));
+            done = required_input;
+        }
+        else
+        {
+            mixpos %= buflen;
+            while (done < required_input)
+            {
+                DWORD chunk = min((buflen - mixpos) / 2, required_input - done);
+                if (!chunk)
+                    break;
+                decode_mono16((const SHORT *)(memory + mixpos), intermediate + done, chunk);
+                done += chunk;
+                mixpos += chunk * 2;
+                if (mixpos >= buflen)
+                    mixpos = 0;
+            }
+        }
+        if (done < required_input)
+        {
+            for (i = done; i < required_input; i++)
+                intermediate[i] = get_current_sample(dsb, memory, buflen, dsb->sec_mixpos + i * istride, 0);
+        }
+    }
+    else
+    {
+        DWORD buflen = dsb->buflen;
+        DWORD looping = dsb->playflags & DSBPLAY_LOOPING;
+
+        itmp = intermediate;
+        for (channel = 0; channel < channels; channel++) {
+            DWORD pos;
+            for (i = 0; i < committed_samples; i++)
+                *(itmp++) = get_current_sample(dsb, dsb->committedbuff,
+                    dsb->writelead, dsb->committed_mixpos + i * istride, channel);
+            pos = dsb->sec_mixpos + i * istride;
+            if (looping)
+                pos %= buflen;
+            for (; i < required_input; i++)
+            {
+                if (pos >= buflen)
+                {
+                    if (looping)
+                        pos -= buflen;
+                    else
+                    {
+                        *(itmp++) = 0.0f;
+                        continue;
+                    }
+                }
+                *(itmp++) = dsb->get(dsb, dsb->buffer->memory + pos, channel);
+                pos += istride;
+            }
+        }
     }
 
     for(i = 0; i < count; ++i) {
-        UINT int_fir_steps = (freqAcc_start + i * dsb->freqAdjustNum) * dsbfirstep / dsb->freqAdjustDen;
-        float total_fir_steps = (freqAcc_start + i * dsb->freqAdjustNum) * dsbfirstep / (float)dsb->freqAdjustDen;
+        LONG64 freq_pos = freqAcc_start + (LONG64)i * dsb->freqAdjustNum;
+        UINT int_fir_steps = freq_pos * dsbfirstep / dsb->freqAdjustDen;
+        float total_fir_steps = (float)freq_pos * inv_den;
         UINT ipos = int_fir_steps / dsbfirstep;
 
         UINT idx = (ipos + 1) * dsbfirstep - int_fir_steps - 1;
-        float rem = int_fir_steps + 1.0 - total_fir_steps;
+        float rem = int_fir_steps + 1.0f - total_fir_steps;
+        float one_minus_rem = 1.0f - rem;
 
         int fir_used = 0;
         while (idx < fir_len - 1) {
-            fir_copy[fir_used++] = fir[idx] * (1.0 - rem) + fir[idx + 1] * rem;
-            idx += dsb->firstep;
+            fir_copy[fir_used++] = fir[idx] * one_minus_rem + fir[idx + 1] * rem;
+            idx += dsbfirstep;
         }
 
         assert(fir_used <= fir_cachesize);
         assert(ipos + fir_used <= required_input);
 
-        for (channel = 0; channel < dsb->mix_channels; channel++) {
-            int j;
-            float sum = 0.0;
-            float* cache = &intermediate[channel * required_input + ipos];
-            for (j = 0; j < fir_used; j++)
+        if (fast_put_stereo)
+        {
+            const float *cache_l = &intermediate[ipos];
+            const float *cache_r = &intermediate[required_input + ipos];
+            float sum_l = 0.0f, sum_r = 0.0f;
+            int j = 0;
+#ifdef __SSE__
+            __m128 acc_l = _mm_setzero_ps();
+            __m128 acc_r = _mm_setzero_ps();
+            float tmp_l[4], tmp_r[4];
+            for (; j + 4 <= fir_used; j += 4)
+            {
+                __m128 coeff = _mm_loadu_ps(fir_copy + j);
+                acc_l = _mm_add_ps(acc_l, _mm_mul_ps(coeff, _mm_loadu_ps(cache_l + j)));
+                acc_r = _mm_add_ps(acc_r, _mm_mul_ps(coeff, _mm_loadu_ps(cache_r + j)));
+            }
+            _mm_storeu_ps(tmp_l, acc_l);
+            _mm_storeu_ps(tmp_r, acc_r);
+            sum_l = (tmp_l[0] + tmp_l[1]) + (tmp_l[2] + tmp_l[3]);
+            sum_r = (tmp_r[0] + tmp_r[1]) + (tmp_r[2] + tmp_r[3]);
+#endif
+            for (; j < fir_used; j++)
+            {
+                float c = fir_copy[j];
+                sum_l += c * cache_l[j];
+                sum_r += c * cache_r[j];
+            }
+            tmp_buffer[i * 2] = sum_l * firgain;
+            tmp_buffer[i * 2 + 1] = sum_r * firgain;
+        }
+        else if (fast_put_mono2stereo || fast_put_mono)
+        {
+            const float *cache = &intermediate[ipos];
+            float sum = 0.0f;
+            int j = 0;
+#ifdef __SSE__
+            __m128 acc = _mm_setzero_ps();
+            float tmp[4];
+            for (; j + 4 <= fir_used; j += 4)
+                acc = _mm_add_ps(acc, _mm_mul_ps(_mm_loadu_ps(fir_copy + j), _mm_loadu_ps(cache + j)));
+            _mm_storeu_ps(tmp, acc);
+            sum = (tmp[0] + tmp[1]) + (tmp[2] + tmp[3]);
+#endif
+            for (; j < fir_used; j++)
                 sum += fir_copy[j] * cache[j];
-            dsb->put(dsb, i * ostride, channel, sum * dsb->firgain);
+            sum *= firgain;
+            if (fast_put_mono2stereo)
+            {
+                tmp_buffer[i * 2] = sum;
+                tmp_buffer[i * 2 + 1] = sum;
+            }
+            else
+            {
+                tmp_buffer[i] = sum;
+            }
+        }
+        else
+        {
+            for (channel = 0; channel < channels; channel++) {
+                int j = 0;
+                float sum = 0.0f;
+                const float *cache = &intermediate[channel * required_input + ipos];
+#ifdef __SSE__
+                __m128 acc = _mm_setzero_ps();
+                float tmp[4];
+                for (; j + 4 <= fir_used; j += 4)
+                    acc = _mm_add_ps(acc, _mm_mul_ps(_mm_loadu_ps(fir_copy + j), _mm_loadu_ps(cache + j)));
+                _mm_storeu_ps(tmp, acc);
+                sum = (tmp[0] + tmp[1]) + (tmp[2] + tmp[3]);
+#endif
+                for (; j < fir_used; j++)
+                    sum += fir_copy[j] * cache[j];
+                dsb->put(dsb, i * ostride, channel, sum * firgain);
+            }
         }
     }
 
@@ -482,7 +883,7 @@ static void DSOUND_MixToTemporary(IDirectSoundBufferImpl *dsb, DWORD frames)
 		dsb->device->tmp_buffer = realloc(dsb->device->tmp_buffer, size_bytes);
 	}
 	if(dsb->put_aux == putieee32_sum)
-		memset(dsb->device->tmp_buffer, 0, dsb->device->tmp_buffer_len);
+		memset(dsb->device->tmp_buffer, 0, size_bytes);
 
 	cp_fields(dsb, frames, &dsb->freqAccNum);
 
@@ -504,6 +905,7 @@ static void DSOUND_MixerVol(const IDirectSoundBufferImpl *dsb, INT frames)
 	INT	i;
 	float vols[DS_MAX_CHANNELS];
 	UINT channels = dsb->device->pwfx->nChannels, chan;
+	float *buf = dsb->device->tmp_buffer;
 
 	TRACE("(%p,%d)\n",dsb,frames);
 	TRACE("left = %lx, right = %lx\n", dsb->volpan.dwTotalAmpFactor[0],
@@ -523,9 +925,31 @@ static void DSOUND_MixerVol(const IDirectSoundBufferImpl *dsb, INT frames)
 	for (i = 0; i < channels; ++i)
 		vols[i] = dsb->volpan.dwTotalAmpFactor[i] / ((float)0xFFFF);
 
+	if (channels == 2)
+	{
+		float v0 = vols[0], v1 = vols[1];
+		i = 0;
+#ifdef __SSE__
+		{
+			__m128 vvol = _mm_set_ps(v1, v0, v1, v0);
+			for (; i + 2 <= frames; i += 2)
+			{
+				__m128 s = _mm_loadu_ps(buf + i * 2);
+				_mm_storeu_ps(buf + i * 2, _mm_mul_ps(s, vvol));
+			}
+		}
+#endif
+		for (; i < frames; ++i)
+		{
+			buf[i * 2] *= v0;
+			buf[i * 2 + 1] *= v1;
+		}
+		return;
+	}
+
 	for(i = 0; i < frames; ++i){
 		for(chan = 0; chan < channels; ++chan){
-			dsb->device->tmp_buffer[i * channels + chan] *= vols[chan];
+			buf[i * channels + chan] *= vols[chan];
 		}
 	}
 }
@@ -747,7 +1171,8 @@ static void DSOUND_PerformMix(DirectSoundDevice *device)
 		if (!device->normfunction)
 			DSOUND_MixToPrimary(device, buffer, frames, &all_stopped);
 		else {
-			memset(device->buffer, nfiller, device->buflen);
+			DWORD mix_bytes = frames * device->pwfx->nChannels * sizeof(float);
+			memset(device->buffer, 0, min(mix_bytes, device->buflen));
 
 			/* do the mixing */
 			DSOUND_MixToPrimary(device, (float*)device->buffer, frames, &all_stopped);
@@ -782,6 +1207,7 @@ DWORD CALLBACK DSOUND_mixthread(void *p)
 	DirectSoundDevice *dev = p;
 	TRACE("(%p)\n", dev);
 	SetThreadDescription(GetCurrentThread(), L"wine_dsound_mixer");
+	_controlfp_s(NULL, _DN_FLUSH, _MCW_DN);
 
 	while (dev->ref) {
 		DWORD ret;

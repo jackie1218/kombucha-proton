@@ -510,11 +510,7 @@ BOOL X11DRV_ProcessEvents( DWORD mask )
     int count = 0;
     enum event_merge_action action = MERGE_DISCARD;
     ULONG_PTR overlay_filter = QS_KEY | QS_MOUSEBUTTON | QS_MOUSEMOVE;
-    BOOL overlay_enabled = FALSE;
-    LARGE_INTEGER timeout = {0};
-
-    if (NtWaitForSingleObject(steam_overlay_event, FALSE, &timeout) == WAIT_OBJECT_0)
-        overlay_enabled = TRUE;
+    int overlay_enabled = -1;
 
     if (!data) return FALSE;
     if (data->current_event) mask = 0;  /* don't process nested events */
@@ -537,11 +533,19 @@ BOOL X11DRV_ProcessEvents( DWORD mask )
         }
 
         count++;
-        if (overlay_enabled && filter_event( data->display, &event, (char *)overlay_filter ))
+        if (filter_event( data->display, &event, (char *)overlay_filter ))
         {
-            get_event_data( &event );
-            free_event_data( &event );
-            continue;
+            if (overlay_enabled < 0)
+            {
+                LARGE_INTEGER timeout = {0};
+                overlay_enabled = (NtWaitForSingleObject( steam_overlay_event, FALSE, &timeout ) == WAIT_OBJECT_0);
+            }
+            if (overlay_enabled)
+            {
+                get_event_data( &event );
+                free_event_data( &event );
+                continue;
+            }
         }
         if (XFilterEvent( &event, None )) continue;
         if (host_window_filter_event( &event, &prev_event )) continue;

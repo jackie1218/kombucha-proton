@@ -84,6 +84,9 @@ struct transform_entry
 {
     struct list entry;
     IMFTransform *transform;
+    IMFSample *standby_sample;
+    DWORD standby_size;
+    DWORD standby_alignment;
     unsigned int min_buffer_size;
     UINT32 pending_flags;
     GUID category;
@@ -220,8 +223,55 @@ static ULONG source_reader_addref(struct source_reader *reader)
     return InterlockedIncrement(&reader->refcount);
 }
 
+static void transform_entry_clear_standby_sample(struct transform_entry *entry)
+{
+    if (entry->standby_sample)
+    {
+        IMFSample_Release(entry->standby_sample);
+        entry->standby_sample = NULL;
+        entry->standby_size = 0;
+        entry->standby_alignment = 0;
+    }
+}
+
+static BOOL sample_is_reusable(IMFSample *sample)
+{
+    DWORD flags, buffer_count, current_len;
+    IMFMediaBuffer *buffer;
+    LONGLONG value;
+    UINT32 count;
+    ULONG ref;
+
+    IMFSample_AddRef(sample);
+    if (IMFSample_Release(sample) != 1)
+        return FALSE;
+
+    if (IMFSample_GetSampleTime(sample, &value) != MF_E_NO_SAMPLE_TIMESTAMP)
+        return FALSE;
+    if (IMFSample_GetSampleDuration(sample, &value) != MF_E_NO_SAMPLE_DURATION)
+        return FALSE;
+    if (FAILED(IMFSample_GetSampleFlags(sample, &flags)) || flags)
+        return FALSE;
+    if (FAILED(IMFSample_GetCount(sample, &count)) || count)
+        return FALSE;
+    if (FAILED(IMFSample_GetBufferCount(sample, &buffer_count)) || buffer_count != 1)
+        return FALSE;
+    if (FAILED(IMFSample_GetBufferByIndex(sample, 0, &buffer)))
+        return FALSE;
+
+    if (FAILED(IMFMediaBuffer_GetCurrentLength(buffer, &current_len)) || current_len)
+    {
+        IMFMediaBuffer_Release(buffer);
+        return FALSE;
+    }
+
+    ref = IMFMediaBuffer_Release(buffer);
+    return ref == 1;
+}
+
 static void transform_entry_destroy(struct transform_entry *entry)
 {
+    transform_entry_clear_standby_sample(entry);
     IMFTransform_Release(entry->transform);
     free(entry);
 }
@@ -298,7 +348,7 @@ static ULONG WINAPI source_reader_async_command_AddRef(IUnknown *iface)
 static ULONG WINAPI source_reader_async_command_Release(IUnknown *iface)
 {
     struct source_reader_async_command *command = impl_from_async_command_IUnknown(iface);
-    ULONG refcount = InterlockedIncrement(&command->refcount);
+    ULONG refcount = InterlockedDecrement(&command->refcount);
 
     if (!refcount)
     {
@@ -325,6 +375,7 @@ static HRESULT source_reader_create_async_op(enum source_reader_async_op op, str
         return E_OUTOFMEMORY;
 
     command->IUnknown_iface.lpVtbl = &source_reader_async_command_vtbl;
+    command->refcount = 1;
     command->op = op;
 
     *ret = command;
@@ -786,6 +837,7 @@ static HRESULT transform_entry_update_output_type(struct transform_entry *entry,
 {
     HRESULT hr;
 
+    transform_entry_clear_standby_sample(entry);
     if (SUCCEEDED(hr = set_matching_transform_output_type(entry->transform, old_output_type)))
         entry->pending_flags |= MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED;
 
@@ -798,6 +850,7 @@ static HRESULT transform_entry_update_input_type(struct transform_entry *entry, 
     IMFMediaType *old_output_type, *new_output_type;
     HRESULT hr;
 
+    transform_entry_clear_standby_sample(entry);
     if (FAILED(hr = IMFTransform_GetOutputCurrentType(entry->transform, 0, &old_output_type)))
         return hr;
     if (FAILED(hr = IMFTransform_SetInputType(entry->transform, 0, input_type, 0)))
@@ -870,11 +923,25 @@ static HRESULT source_reader_pull_transform_samples(struct source_reader *reader
     do
     {
         MFT_OUTPUT_DATA_BUFFER out_buffer = {0};
+        IMFSample *external_sample = NULL;
         IMFMediaType *media_type;
 
-        if (!(stream_info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES))
-                && FAILED(hr = source_reader_allocate_stream_sample(entry->transform, &stream_info, &out_buffer.pSample)))
-            break;
+        if (!(stream_info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)))
+        {
+            if (entry->standby_sample && (entry->standby_size != stream_info.cbSize
+                    || entry->standby_alignment != stream_info.cbAlignment))
+                transform_entry_clear_standby_sample(entry);
+
+            if (entry->standby_sample)
+            {
+                out_buffer.pSample = entry->standby_sample;
+                entry->standby_sample = NULL;
+            }
+            else if (FAILED(hr = source_reader_allocate_stream_sample(entry->transform, &stream_info, &out_buffer.pSample)))
+                break;
+
+            external_sample = out_buffer.pSample;
+        }
 
         if (upstream_state == MFT_STATE_DRAINED && entry->state == MFT_STATE_READY)
         {
@@ -908,6 +975,17 @@ static HRESULT source_reader_pull_transform_samples(struct source_reader *reader
         else if (entry->state == MFT_STATE_DRAINING && hr == MF_E_TRANSFORM_NEED_MORE_INPUT)
         {
             entry->state = MFT_STATE_DRAINED;
+        }
+
+        if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT && out_buffer.pSample
+                && out_buffer.pSample == external_sample
+                && !out_buffer.dwStatus && !entry->standby_sample
+                && sample_is_reusable(out_buffer.pSample))
+        {
+            entry->standby_sample = out_buffer.pSample;
+            entry->standby_size = stream_info.cbSize;
+            entry->standby_alignment = stream_info.cbAlignment;
+            out_buffer.pSample = NULL;
         }
 
         if (hr == MF_E_TRANSFORM_STREAM_CHANGE && SUCCEEDED(hr = IMFTransform_GetOutputCurrentType(entry->transform, 0, &media_type)))
@@ -961,6 +1039,7 @@ static HRESULT source_reader_flush_transform_samples(struct source_reader *reade
     if ((ptr = list_next(&stream->transforms, &entry->entry)))
         next = LIST_ENTRY(ptr, struct transform_entry, entry);
 
+    transform_entry_clear_standby_sample(entry);
     if (FAILED(hr = IMFTransform_ProcessMessage(entry->transform, MFT_MESSAGE_COMMAND_FLUSH, 0)))
         WARN("Failed to flush transform %p, hr %#lx\n", entry->transform, hr);
     entry->state = MFT_STATE_READY;

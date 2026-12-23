@@ -107,16 +107,33 @@ INT WINAPI NtUserShowCursor( BOOL show )
  */
 HCURSOR WINAPI NtUserSetCursor( HCURSOR cursor )
 {
+    struct object_lock lock = OBJECT_LOCK_INIT;
+    const input_shm_t *input_shm;
     struct cursoricon_object *obj;
+    user_handle_t handle = wine_server_user_handle( cursor );
+    user_handle_t cur_handle = 0;
     HCURSOR old_cursor;
+    NTSTATUS status;
     BOOL ret;
 
     TRACE( "%p\n", cursor );
 
+    while ((status = get_shared_input( GetCurrentThreadId(), &lock, &input_shm )) == STATUS_PENDING)
+        cur_handle = input_shm->cursor;
+    if (!status && cur_handle == handle)
+    {
+        if (!cursor) return 0;
+        if ((obj = get_user_handle_ptr( cursor, NTUSER_OBJ_ICON )) && obj != OBJ_OTHER_PROCESS)
+        {
+            release_user_handle_ptr( obj );
+            return cursor;
+        }
+    }
+
     SERVER_START_REQ( set_cursor )
     {
         req->flags = SET_CURSOR_HANDLE;
-        req->handle = wine_server_user_handle( cursor );
+        req->handle = handle;
         if ((ret = !wine_server_call_err( req )))
             old_cursor = wine_server_ptr_handle( reply->prev_handle );
     }
@@ -135,7 +152,14 @@ HCURSOR WINAPI NtUserSetCursor( HCURSOR cursor )
  */
 HCURSOR WINAPI NtUserGetCursor(void)
 {
-    HCURSOR ret;
+    struct object_lock lock = OBJECT_LOCK_INIT;
+    const input_shm_t *input_shm;
+    HCURSOR ret = 0;
+    NTSTATUS status;
+
+    while ((status = get_shared_input( GetCurrentThreadId(), &lock, &input_shm )) == STATUS_PENDING)
+        ret = wine_server_ptr_handle( input_shm->cursor );
+    if (!status) return ret;
 
     SERVER_START_REQ( set_cursor )
     {

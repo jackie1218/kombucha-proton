@@ -2817,10 +2817,26 @@ static void create_child_font_list( struct gdi_font *font )
 
 /* font cache */
 
-static struct list gdi_font_list = LIST_INIT( gdi_font_list );
+#define FONT_HASH_BUCKETS 128
+static struct list gdi_font_buckets[FONT_HASH_BUCKETS];
+static BOOL gdi_font_buckets_initialized;
 static struct list unused_gdi_font_list = LIST_INIT( unused_gdi_font_list );
 static unsigned int unused_font_count;
-#define UNUSED_CACHE_SIZE 10
+#define UNUSED_CACHE_SIZE 64
+
+static struct list *get_font_hash_bucket( DWORD hash )
+{
+    if (!gdi_font_buckets_initialized)
+    {
+        unsigned int i;
+        for (i = 0; i < FONT_HASH_BUCKETS; i++)
+            list_init( &gdi_font_buckets[i] );
+        gdi_font_buckets_initialized = TRUE;
+    }
+    hash ^= (hash >> 16);
+    hash ^= (hash >> 8);
+    return &gdi_font_buckets[hash & (FONT_HASH_BUCKETS - 1)];
+}
 
 static BOOL fontcmp( const struct gdi_font *font, DWORD hash, const LOGFONTW *lf,
                      const FMAT2 *matrix, BOOL can_use_bitmap )
@@ -2863,7 +2879,7 @@ static void cache_gdi_font( struct gdi_font *font )
 
     font->cache_num = cache_num++;
     font->hash = hash_font( &font->lf, &font->matrix, font->can_use_bitmap );
-    list_add_head( &gdi_font_list, &font->entry );
+    list_add_head( get_font_hash_bucket( font->hash ), &font->entry );
     TRACE( "font %p\n", font );
 }
 
@@ -2871,13 +2887,14 @@ static struct gdi_font *find_cached_gdi_font( const LOGFONTW *lf, const FMAT2 *m
 {
     struct gdi_font *font;
     DWORD hash = hash_font( lf, matrix, can_use_bitmap );
+    struct list *bucket = get_font_hash_bucket( hash );
 
     /* try the in-use list */
-    LIST_FOR_EACH_ENTRY( font, &gdi_font_list, struct gdi_font, entry )
+    LIST_FOR_EACH_ENTRY( font, bucket, struct gdi_font, entry )
     {
         if (fontcmp( font, hash, lf, matrix, can_use_bitmap )) continue;
         list_remove( &font->entry );
-        list_add_head( &gdi_font_list, &font->entry );
+        list_add_head( bucket, &font->entry );
         if (!font->refcount++)
         {
             list_remove( &font->unused_entry );
@@ -5826,15 +5843,21 @@ BOOL WINAPI NtGdiExtTextOutW( HDC hdc, INT x, INT y, UINT flags, const RECT *lpr
     INT char_extra;
     SIZE sz;
     RECT rc;
+    POINT deltas_buf[64];
     POINT *deltas = NULL, width = {0, 0}, text_box_dim[2] = {{ 0 }};
     DC * dc = get_dc_ptr( hdc );
     PHYSDEV physdev;
     INT breakRem;
+    BOOL need_background, need_width;
     static int quietfixme = 0;
     INT fill_extra_left = 0, fill_extra_right = 0;
 
     if (!dc) return FALSE;
-    if (count > INT_MAX) return FALSE;
+    if (count > INT_MAX)
+    {
+        release_dc_ptr( dc );
+        return FALSE;
+    }
 
     align = dc->attr->text_align;
     breakRem = dc->breakRem;
@@ -5860,6 +5883,22 @@ BOOL WINAPI NtGdiExtTextOutW( HDC hdc, INT x, INT y, UINT flags, const RECT *lpr
           wine_dbgstr_rect(lprect), debugstr_wn(str, count), count, lpDx);
     TRACE("align = %x bkmode = %x mapmode = %x\n", align, dc->attr->background_mode,
           dc->attr->map_mode);
+
+    if (lprect && (flags & (ETO_OPAQUE | ETO_CLIPPED)))
+    {
+        rc = *lprect;
+        lp_to_dp(dc, (POINT*)&rc, 2);
+        order_rect( &rc );
+        if (flags & ETO_OPAQUE)
+            physdev->funcs->pExtTextOut( physdev, 0, 0, ETO_OPAQUE, &rc, NULL, 0, NULL );
+    }
+    else flags &= ~ETO_CLIPPED;
+
+    if (count == 0)
+    {
+        release_dc_ptr( dc );
+        return TRUE;
+    }
 
     if(align & TA_UPDATECP)
     {
@@ -5891,27 +5930,17 @@ BOOL WINAPI NtGdiExtTextOutW( HDC hdc, INT x, INT y, UINT flags, const RECT *lpr
         sinEsc = 0;
     }
 
-    if (lprect && (flags & (ETO_OPAQUE | ETO_CLIPPED)))
-    {
-        rc = *lprect;
-        lp_to_dp(dc, (POINT*)&rc, 2);
-        order_rect( &rc );
-        if (flags & ETO_OPAQUE)
-            physdev->funcs->pExtTextOut( physdev, 0, 0, ETO_OPAQUE, &rc, NULL, 0, NULL );
-    }
-    else flags &= ~ETO_CLIPPED;
-
-    if(count == 0)
-    {
-        ret = TRUE;
-        goto done;
-    }
-
     pt.x = x;
     pt.y = y;
     lp_to_dp(dc, &pt, 1);
     x = pt.x;
     y = pt.y;
+
+    need_background = (dc->attr->background_mode != TRANSPARENT) &&
+                      !((flags & ETO_CLIPPED) && (flags & ETO_OPAQUE));
+    need_width = ((align & (TA_LEFT | TA_RIGHT | TA_CENTER)) != TA_LEFT) ||
+                 (align & TA_UPDATECP) || need_background ||
+                 lf.lfUnderline || lf.lfStrikeOut;
 
     char_extra = dc->attr->char_extra;
     if (char_extra && lpDx && NtGdiGetDeviceCaps( hdc, TECHNOLOGY ) == DT_RASPRINTER)
@@ -5922,7 +5951,7 @@ BOOL WINAPI NtGdiExtTextOutW( HDC hdc, INT x, INT y, UINT flags, const RECT *lpr
         UINT i;
         POINT total = {0, 0}, desired[2];
 
-        deltas = malloc( count * sizeof(*deltas) );
+        deltas = (count <= ARRAY_SIZE(deltas_buf)) ? deltas_buf : malloc( count * sizeof(*deltas) );
         if (lpDx)
         {
             if (flags & ETO_PDY)
@@ -5944,7 +5973,8 @@ BOOL WINAPI NtGdiExtTextOutW( HDC hdc, INT x, INT y, UINT flags, const RECT *lpr
         }
         else
         {
-            INT *dx = malloc( count * sizeof(*dx) );
+            INT dx_buf[64];
+            INT *dx = (count <= ARRAY_SIZE(dx_buf)) ? dx_buf : malloc( count * sizeof(*dx) );
 
             NtGdiGetTextExtentExW( hdc, str, count, -1, NULL, dx, &sz, !!(flags & ETO_GLYPH_INDEX) );
 
@@ -5955,45 +5985,63 @@ BOOL WINAPI NtGdiExtTextOutW( HDC hdc, INT x, INT y, UINT flags, const RECT *lpr
                 deltas[i].x = dx[i] - dx[i - 1];
                 deltas[i].y = 0;
             }
-            free( dx );
+            if (dx != dx_buf) free( dx );
         }
 
-        for(i = 0; i < count; i++)
+        if (lf.lfEscapement == 0 && dc->attr->map_mode == MM_TEXT &&
+            (!dc->dpi_from || !dc->dpi_to || dc->dpi_from == dc->dpi_to) &&
+            dc->xformWorld2Vport.eM11 == 1.0f && dc->xformWorld2Vport.eM12 == 0.0f &&
+            dc->xformWorld2Vport.eM21 == 0.0f && dc->xformWorld2Vport.eM22 == 1.0f &&
+            floor( dc->xformWorld2Vport.eDx ) == dc->xformWorld2Vport.eDx &&
+            floor( dc->xformWorld2Vport.eDy ) == dc->xformWorld2Vport.eDy)
         {
-            total.x += deltas[i].x;
-            total.y += deltas[i].y;
-
-            desired[0].x = desired[0].y = 0;
-
-            desired[1].x =  cosEsc * total.x + sinEsc * total.y;
-            desired[1].y = -sinEsc * total.x + cosEsc * total.y;
-
-            lp_to_dp(dc, desired, 2);
-            desired[1].x -= desired[0].x;
-            desired[1].y -= desired[0].y;
-
-            if (dc->attr->graphics_mode == GM_COMPATIBLE)
+            if (need_width)
             {
-                if (dc->vport2WorldValid && dc->xformWorld2Vport.eM11 < 0)
-                    desired[1].x = -desired[1].x;
-                if (dc->vport2WorldValid && dc->xformWorld2Vport.eM22 < 0)
-                    desired[1].y = -desired[1].y;
+                for (i = 0; i < count; i++)
+                {
+                    width.x += deltas[i].x;
+                    width.y += deltas[i].y;
+                }
+                text_box_dim[1] = width;
             }
+        }
+        else
+        {
+            for(i = 0; i < count; i++)
+            {
+                total.x += deltas[i].x;
+                total.y += deltas[i].y;
 
-            deltas[i].x = desired[1].x - width.x;
-            deltas[i].y = desired[1].y - width.y;
+                desired[0].x = desired[0].y = 0;
 
-            width = desired[1];
-            text_box_dim[1] = width;
+                desired[1].x =  cosEsc * total.x + sinEsc * total.y;
+                desired[1].y = -sinEsc * total.x + cosEsc * total.y;
+
+                lp_to_dp(dc, desired, 2);
+                desired[1].x -= desired[0].x;
+                desired[1].y -= desired[0].y;
+
+                if (dc->attr->graphics_mode == GM_COMPATIBLE)
+                {
+                    if (dc->vport2WorldValid && dc->xformWorld2Vport.eM11 < 0)
+                        desired[1].x = -desired[1].x;
+                    if (dc->vport2WorldValid && dc->xformWorld2Vport.eM22 < 0)
+                        desired[1].y = -desired[1].y;
+                }
+
+                deltas[i].x = desired[1].x - width.x;
+                deltas[i].y = desired[1].y - width.y;
+
+                width = desired[1];
+                text_box_dim[1] = width;
+            }
         }
         flags |= ETO_PDY;
     }
-    else
+    else if (need_width)
     {
         POINT desired[2];
-        ULONG abc_flags = NTGDI_GETCHARABCWIDTHS_INT;
         BOOL mirror_x = FALSE, mirror_y = FALSE;
-        ABC abc;
 
         if (dc->attr->graphics_mode == GM_COMPATIBLE && dc->vport2WorldValid)
         {
@@ -6009,30 +6057,36 @@ BOOL WINAPI NtGdiExtTextOutW( HDC hdc, INT x, INT y, UINT flags, const RECT *lpr
         desired[1].x -= desired[0].x;
         desired[1].y -= desired[0].y;
 
-        text_box_dim[1].x = sz.cx;
-        if (flags & ETO_GLYPH_INDEX)
-            abc_flags |= NTGDI_GETCHARABCWIDTHS_INDICES;
-
-        memset( &abc, 0, sizeof(abc) );
-        NtGdiGetCharABCWidthsW( hdc, 0, 1, (WCHAR *)str, abc_flags, &abc );
-        if (mirror_x && abc.abcC < 0)       text_box_dim[0].x += abc.abcC;
-        else if (!mirror_x && abc.abcA < 0) text_box_dim[0].x += abc.abcA;
-
-        memset( &abc, 0, sizeof(abc) );
-        NtGdiGetCharABCWidthsW( hdc, 0, 1, (WCHAR *)(str + count - 1), abc_flags, &abc );
-        if (mirror_x && abc.abcA < 0)       text_box_dim[1].x -= abc.abcA;
-        else if (!mirror_x && abc.abcC < 0) text_box_dim[1].x -= abc.abcC;
-
-        lp_to_dp(dc, text_box_dim, 2);
-
-        text_box_dim[0].x -= desired[0].x;
-        text_box_dim[1].x -= desired[0].x;
-        if (mirror_x)
+        if (need_background)
         {
-            desired[1].x = -desired[1].x;
-            text_box_dim[0].x = -text_box_dim[0].x;
-            text_box_dim[1].x = -text_box_dim[1].x;
+            ULONG abc_flags = NTGDI_GETCHARABCWIDTHS_INT;
+            ABC abc;
+
+            text_box_dim[1].x = sz.cx;
+            if (flags & ETO_GLYPH_INDEX)
+                abc_flags |= NTGDI_GETCHARABCWIDTHS_INDICES;
+
+            memset( &abc, 0, sizeof(abc) );
+            NtGdiGetCharABCWidthsW( hdc, 0, 1, (WCHAR *)str, abc_flags, &abc );
+            if (mirror_x && abc.abcC < 0)       text_box_dim[0].x += abc.abcC;
+            else if (!mirror_x && abc.abcA < 0) text_box_dim[0].x += abc.abcA;
+
+            memset( &abc, 0, sizeof(abc) );
+            NtGdiGetCharABCWidthsW( hdc, 0, 1, (WCHAR *)(str + count - 1), abc_flags, &abc );
+            if (mirror_x && abc.abcA < 0)       text_box_dim[1].x -= abc.abcA;
+            else if (!mirror_x && abc.abcC < 0) text_box_dim[1].x -= abc.abcC;
+
+            lp_to_dp(dc, text_box_dim, 2);
+
+            text_box_dim[0].x -= desired[0].x;
+            text_box_dim[1].x -= desired[0].x;
+            if (mirror_x)
+            {
+                text_box_dim[0].x = -text_box_dim[0].x;
+                text_box_dim[1].x = -text_box_dim[1].x;
+            }
         }
+        if (mirror_x) desired[1].x = -desired[1].x;
         if (mirror_y) desired[1].y = -desired[1].y;
         width = desired[1];
     }
@@ -6085,32 +6139,28 @@ BOOL WINAPI NtGdiExtTextOutW( HDC hdc, INT x, INT y, UINT flags, const RECT *lpr
         break;
     }
 
-    if (dc->attr->background_mode != TRANSPARENT)
+    if (need_background)
     {
-        if(!((flags & ETO_CLIPPED) && (flags & ETO_OPAQUE)))
+        if(!(flags & ETO_OPAQUE) || !lprect ||
+           x - fill_extra_left < rc.left || x + width.x + fill_extra_right >= rc.right ||
+           y - tm.tmAscent < rc.top || y + tm.tmDescent >= rc.bottom)
         {
-            if(!(flags & ETO_OPAQUE) || !lprect ||
-               x - fill_extra_left < rc.left || x + width.x + fill_extra_right >= rc.right ||
-               y - tm.tmAscent < rc.top || y + tm.tmDescent >= rc.bottom)
-            {
-                RECT text_box;
-                text_box.left = x + text_box_dim[0].x;
-                text_box.right = x + text_box_dim[1].x;
-                text_box.top = y - tm.tmAscent;
-                text_box.bottom = y + tm.tmDescent;
+            RECT text_box;
+            text_box.left = x + text_box_dim[0].x;
+            text_box.right = x + text_box_dim[1].x;
+            text_box.top = y - tm.tmAscent;
+            text_box.bottom = y + tm.tmDescent;
 
-                if (flags & ETO_CLIPPED) intersect_rect( &text_box, &text_box, &rc );
-                if (!IsRectEmpty( &text_box ))
-                    physdev->funcs->pExtTextOut( physdev, 0, 0, ETO_OPAQUE, &text_box, NULL, 0, NULL );
-            }
+            if (flags & ETO_CLIPPED) intersect_rect( &text_box, &text_box, &rc );
+            if (!IsRectEmpty( &text_box ))
+                physdev->funcs->pExtTextOut( physdev, 0, 0, ETO_OPAQUE, &text_box, NULL, 0, NULL );
         }
     }
 
     ret = physdev->funcs->pExtTextOut( physdev, x, y, (flags & ~ETO_OPAQUE), &rc,
                                        str, count, (INT*)deltas );
 
-done:
-    free( deltas );
+    if (deltas != deltas_buf) free( deltas );
 
     if (ret && (lf.lfUnderline || lf.lfStrikeOut))
     {
