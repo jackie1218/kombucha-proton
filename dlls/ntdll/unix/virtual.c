@@ -7110,10 +7110,12 @@ static struct file_view *get_memory_region_size( char *base, char **region_start
     }
 #ifdef __i386__
     {
-        struct reserved_area *area;
+        struct reserved_area *area, *next_area = NULL;
+        char *next, *end;
+        size_t size;
 
-        /* on i386, pretend that space outside of a reserved area is allocated,
-         * so that the app doesn't believe it's fully available */
+        /* on i386, check free space for host allocations so that the app
+         * doesn't believe it's fully available */
         LIST_FOR_EACH_ENTRY( area, &reserved_areas, struct reserved_area, entry )
         {
             char *area_start = area->base;
@@ -7124,28 +7126,74 @@ static struct file_view *get_memory_region_size( char *base, char **region_start
                 if (*region_start < area_end) *region_start = area_end;
                 continue;
             }
-            if (area_start <= base || area_start <= (char *)address_space_start)
+            if (area_start <= base)
+            {
+                if (*region_start < area_start) *region_start = area_start;
+                if (area_end < *region_end) *region_end = area_end;
+                return NULL;
+            }
+            if (area_start <= (char *)address_space_start)
             {
                 if (area_end < *region_end) *region_end = area_end;
                 return NULL;
             }
-            /* report the remaining part of the 64K after the view as free */
-            if ((UINT_PTR)*region_start & granularity_mask)
-            {
-                char *next = (char *)ROUND_ADDR( *region_start, granularity_mask ) + granularity_mask + 1;
-
-                if (base < next)
-                {
-                    *region_end = min( next, *region_end );
-                    return NULL;
-                }
-                else *region_start = base;
-            }
-            /* pretend it's allocated */
-            if (area_start < *region_end) *region_end = area_start;
+            next_area = area;
             break;
         }
-        *fake_reserved = TRUE;
+
+        end = next_area ? min( *region_end, (char *)next_area->base ) : *region_end;
+
+        /* report the remaining part of the 64K after the view as free */
+        if ((UINT_PTR)*region_start & granularity_mask)
+        {
+            next = (char *)ROUND_ADDR( *region_start, granularity_mask ) + granularity_mask + 1;
+            if (base < next)
+            {
+                if (next > end) next = end;
+                goto is_free;
+            }
+        }
+
+        next = ROUND_ADDR( base, granularity_mask );
+        size = min( (size_t)(end - next), granularity_mask + 1 );
+        if (anon_mmap_tryfixed( next, size, PROT_NONE, MAP_NORESERVE ) == MAP_FAILED)
+        {
+            /* not free, look for the next free 64k block */
+            for (next += size; next < end; next += size)
+            {
+                size = min( (size_t)(end - next), granularity_mask + 1 );
+                if (anon_mmap_tryfixed( next, size, PROT_NONE, MAP_NORESERVE ) == MAP_FAILED) continue;
+                munmap( next, size );
+                break;
+            }
+            *region_start = base;
+            *region_end = next;
+            *fake_reserved = TRUE;
+            return NULL;
+        }
+
+        *region_start = next;
+        munmap( next, size );
+        next += size;
+
+    is_free:
+        /* free region, bisect the total free size */
+        size = next < end ? (size_t)(end - next) : 0;
+        while (size)
+        {
+            if (anon_mmap_tryfixed( next, size, PROT_NONE, MAP_NORESERVE ) != MAP_FAILED)
+            {
+                munmap( next, size );
+                next += size;
+                size = end - next;
+            }
+            else size = (size / 2) & ~granularity_mask;
+        }
+        /* also include the next reserved area if it's adjacent */
+        if (next_area && next == (char *)next_area->base &&
+            (char *)next_area->base + next_area->size > next)
+            next = (char *)next_area->base + next_area->size;
+        *region_end = min( next, *region_end );
     }
 #endif
     return NULL;
