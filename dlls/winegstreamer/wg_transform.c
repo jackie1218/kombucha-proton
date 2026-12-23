@@ -96,45 +96,9 @@ struct wg_transform
     GstCaps *output_caps;
     GstCaps *input_caps;
 
-    GstCaps *cached_input_video_caps;
-    GstVideoInfo cached_input_video_info;
-    bool cached_input_is_raw_video;
-
-    GstCaps *cached_output_video_caps;
-    GstVideoInfo cached_output_video_info;
-    bool cached_output_is_raw_video;
-
     bool draining;
     INT64 ts_offset;
 };
-
-static GstCaps *get_timestamp_caps(void)
-{
-    static gsize init;
-    static GstCaps *caps;
-
-    if (g_once_init_enter(&init))
-    {
-        caps = gst_caps_new_empty_simple("timestamp/x-wg-transform");
-        g_once_init_leave(&init, 1);
-    }
-    return caps;
-}
-
-static GstMemory *get_empty_memory(void)
-{
-    static gsize init;
-    static GstMemory *mem;
-
-    if (g_once_init_enter(&init))
-    {
-        mem = gst_allocator_alloc(NULL, 0, NULL);
-        if (mem)
-            GST_MINI_OBJECT_FLAG_SET(mem, GST_MEMORY_FLAG_READONLY);
-        g_once_init_leave(&init, 1);
-    }
-    return mem ? gst_memory_ref(mem) : gst_allocator_alloc(NULL, 0, NULL);
-}
 
 static struct wg_transform *get_transform(wg_transform_t trans)
 {
@@ -547,10 +511,6 @@ NTSTATUS wg_transform_destroy(void *args)
     gst_caps_unref(transform->desired_caps);
     gst_caps_unref(transform->output_caps);
     gst_caps_unref(transform->input_caps);
-    if (transform->cached_input_video_caps)
-        gst_caps_unref(transform->cached_input_video_caps);
-    if (transform->cached_output_video_caps)
-        gst_caps_unref(transform->cached_output_video_caps);
     gst_atomic_queue_unref(transform->output_queue);
     free(transform);
 
@@ -1079,6 +1039,7 @@ NTSTATUS wg_transform_push_data(void *args)
     struct wg_transform *transform = get_transform(params->transform);
     struct wg_sample *sample = params->sample;
     GstCaps *transform_timestamp;
+    const gchar *input_mime;
     GstVideoInfo video_info;
     GstBuffer *buffer;
     guint length;
@@ -1110,19 +1071,10 @@ NTSTATUS wg_transform_push_data(void *args)
         GST_INFO("Wrapped %u/%u bytes from sample %p to %"GST_PTR_FORMAT, sample->size, sample->max_size, sample, buffer);
     }
 
-    if (transform->cached_input_video_caps != transform->input_caps)
-    {
-        const gchar *input_mime = gst_structure_get_name(gst_caps_get_structure(transform->input_caps, 0));
-        if (transform->cached_input_video_caps)
-            gst_caps_unref(transform->cached_input_video_caps);
-        transform->cached_input_video_caps = gst_caps_ref(transform->input_caps);
-        transform->cached_input_is_raw_video = !strcmp(input_mime, "video/x-raw")
-                && gst_video_info_from_caps(&transform->cached_input_video_info, transform->input_caps);
-    }
-    if (transform->cached_input_is_raw_video)
+    input_mime = gst_structure_get_name(gst_caps_get_structure(transform->input_caps, 0));
+    if (!strcmp(input_mime, "video/x-raw") && gst_video_info_from_caps(&video_info, transform->input_caps))
     {
         GstVideoAlignment align;
-        video_info = transform->cached_input_video_info;
         align_video_info_planes(&transform->input_info, 0, sample->stride, &video_info, &align);
         buffer_add_video_meta(buffer, &video_info);
     }
@@ -1149,9 +1101,10 @@ NTSTATUS wg_transform_push_data(void *args)
         GST_BUFFER_FLAG_SET(buffer, GST_BUFFER_FLAG_DISCONT);
 
     if (transform->attrs.preserve_timestamps && (sample->flags & WG_SAMPLE_FLAG_HAS_PTS)
-            && (transform_timestamp = get_timestamp_caps()))
+            && (transform_timestamp = gst_caps_new_empty_simple("timestamp/x-wg-transform")))
     {
         gst_buffer_add_reference_timestamp_meta(buffer, transform_timestamp, GST_BUFFER_PTS(buffer), GST_BUFFER_DURATION(buffer));
+        gst_caps_unref(transform_timestamp);
     }
 
     gst_atomic_queue_push(transform->input_queue, buffer);
@@ -1306,17 +1259,14 @@ static NTSTATUS copy_buffer(GstBuffer *buffer, struct wg_sample *sample, gsize *
     return STATUS_SUCCESS;
 }
 
-static void set_sample_flags_from_buffer(struct wg_sample *sample, GstBuffer *buffer,
-        gsize total_size, bool preserve_timestamps)
+static void set_sample_flags_from_buffer(struct wg_sample *sample, GstBuffer *buffer, gsize total_size)
 {
-    GstReferenceTimestampMeta *timestamps = NULL;
+    GstReferenceTimestampMeta *timestamps;
+    GstCaps *transform_timestamp;
 
-    if (preserve_timestamps)
-    {
-        GstCaps *transform_timestamp = get_timestamp_caps();
-        if (transform_timestamp)
-            timestamps = gst_buffer_get_reference_timestamp_meta(buffer, transform_timestamp);
-    }
+    transform_timestamp = gst_caps_new_empty_simple("timestamp/x-wg-transform");
+    timestamps = gst_buffer_get_reference_timestamp_meta(buffer, transform_timestamp);
+    gst_caps_unref(transform_timestamp);
 
     if (timestamps)
     {
@@ -1400,8 +1350,8 @@ static void sample_replicate_edges(struct wg_sample *sample, GstVideoInfo *info,
 }
 
 static NTSTATUS read_transform_output_video(struct wg_sample *sample, GstBuffer *buffer,
-        GstVideoInfo *src_video_info, GstVideoInfo *dst_video_info, const GstVideoAlignment *align,
-        enum wg_transform_edge_replication edge_replication, bool preserve_timestamps)
+        const GstVideoInfo *src_video_info, const GstVideoInfo *dst_video_info, const GstVideoAlignment *align,
+        enum wg_transform_edge_replication edge_replication)
 {
     gsize total_size;
     NTSTATUS status;
@@ -1424,7 +1374,7 @@ static NTSTATUS read_transform_output_video(struct wg_sample *sample, GstBuffer 
         return status;
     }
 
-    set_sample_flags_from_buffer(sample, buffer, total_size, preserve_timestamps);
+    set_sample_flags_from_buffer(sample, buffer, total_size);
 
     if (needs_copy)
         GST_WARNING("Copied %u bytes, sample %p, flags %#x", sample->size, sample, sample->flags);
@@ -1436,7 +1386,7 @@ static NTSTATUS read_transform_output_video(struct wg_sample *sample, GstBuffer 
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS read_transform_output(struct wg_sample *sample, GstBuffer *buffer, bool preserve_timestamps)
+static NTSTATUS read_transform_output(struct wg_sample *sample, GstBuffer *buffer)
 {
     gsize total_size;
     NTSTATUS status;
@@ -1454,7 +1404,7 @@ static NTSTATUS read_transform_output(struct wg_sample *sample, GstBuffer *buffe
         return status;
     }
 
-    set_sample_flags_from_buffer(sample, buffer, total_size, preserve_timestamps);
+    set_sample_flags_from_buffer(sample, buffer, total_size);
 
     if (needs_copy)
         GST_INFO("Copied %u bytes, sample %p, flags %#x", sample->size, sample, sample->flags);
@@ -1533,6 +1483,7 @@ NTSTATUS wg_transform_read_data(void *args)
     struct wg_sample *sample = params->sample;
     GstVideoAlignment align = {0};
     GstBuffer *output_buffer;
+    const char *output_mime;
     GstCaps *output_caps;
     bool discard_data;
     NTSTATUS status;
@@ -1555,28 +1506,15 @@ NTSTATUS wg_transform_read_data(void *args)
 
     output_buffer = gst_sample_get_buffer(transform->output_sample);
     output_caps = gst_sample_get_caps(transform->output_sample);
+    output_mime = gst_structure_get_name(gst_caps_get_structure(output_caps, 0));
 
-    if (transform->cached_output_video_caps != output_caps)
-    {
-        const char *output_mime = gst_structure_get_name(gst_caps_get_structure(output_caps, 0));
-        if (transform->cached_output_video_caps)
-            gst_caps_unref(transform->cached_output_video_caps);
-        transform->cached_output_video_caps = gst_caps_ref(output_caps);
-        transform->cached_output_is_raw_video = !strcmp(output_mime, "video/x-raw");
-        if (transform->cached_output_is_raw_video
-                && !gst_video_info_from_caps(&transform->cached_output_video_info, output_caps))
-        {
-            GST_ERROR("Failed to get video info from %"GST_PTR_FORMAT, output_caps);
-            memset(&transform->cached_output_video_info, 0, sizeof(transform->cached_output_video_info));
-        }
-    }
-
-    if (transform->cached_output_is_raw_video)
+    if (!strcmp(output_mime, "video/x-raw"))
     {
         gsize plane_align = transform->attrs.output_plane_align;
         GstVideoMeta *meta;
 
-        src_video_info = transform->cached_output_video_info;
+        if (!gst_video_info_from_caps(&src_video_info, output_caps))
+            GST_ERROR("Failed to get video info from %"GST_PTR_FORMAT, output_caps);
         dst_video_info = src_video_info;
 
         /* set the desired output buffer alignment and stride on the dest video info */
@@ -1599,12 +1537,11 @@ NTSTATUS wg_transform_read_data(void *args)
         return STATUS_SUCCESS;
     }
 
-    if (transform->cached_output_is_raw_video)
+    if (!strcmp(output_mime, "video/x-raw"))
         status = read_transform_output_video(sample, output_buffer,
-                &src_video_info, &dst_video_info, &align, transform->attrs.edge_replication,
-                transform->attrs.preserve_timestamps);
+                &src_video_info, &dst_video_info, &align, transform->attrs.edge_replication);
     else
-        status = read_transform_output(sample, output_buffer, transform->attrs.preserve_timestamps);
+        status = read_transform_output(sample, output_buffer);
 
     if ((sample->flags & (WG_SAMPLE_FLAG_PRESERVE_TIMESTAMPS | WG_SAMPLE_FLAG_HAS_PTS)) ==
             (WG_SAMPLE_FLAG_PRESERVE_TIMESTAMPS | WG_SAMPLE_FLAG_HAS_PTS))
@@ -1633,7 +1570,7 @@ NTSTATUS wg_transform_read_data(void *args)
          * memory instead.
          */
         if ((discard_data = gst_buffer_is_writable(output_buffer)))
-            gst_buffer_replace_all_memory(output_buffer, get_empty_memory());
+            gst_buffer_replace_all_memory(output_buffer, gst_allocator_alloc(NULL, 0, NULL));
 
         gst_sample_unref(transform->output_sample);
         transform->output_sample = NULL;
